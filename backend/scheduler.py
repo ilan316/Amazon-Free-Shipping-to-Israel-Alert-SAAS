@@ -2481,26 +2481,64 @@ async def check_single_product(asin: str, url: str):
             await db.commit()
 
 
+DECODO_MIN_REMAINING_GB = 0.08  # ~1.5 days of usage; auto-charge at 90% should keep us above ~0.1
+
+
+async def _decodo_remaining_gb(client, headers):
+    """PAYG: returns (remaining_gb, limit_gb) of the currently purchased GB, or None."""
+    resp = await client.get("https://api.decodo.com/v2/subscriptions", headers=headers)
+    if resp.status_code != 200:
+        logger.warning(f"Decodo subscriptions API returned {resp.status_code}: {resp.text[:200]}")
+        return None
+    subs = resp.json() or []
+    sub = next((s for s in subs if s.get("service_type") == "residential_proxies"), None)
+    if not sub:
+        logger.warning("🚨 DECODO: אין מנוי residential פעיל — בדוק ש-Pay As You Go דלוק והארנק טעון.")
+        return None
+    limit_gb = float(sub.get("traffic_limit") or 0)
+    used_gb = float(sub.get("traffic") or 0)
+    return limit_gb - used_gb, limit_gb
+
+
 async def check_decodo_quota():
-    """Check Decodo proxy usage via statistics API — logs daily MB and 7-day average.
-    Logs WARNING if today > 200 MB (abnormal spike)."""
+    """Daily Decodo check (PAYG).
+    1. Spike: WARNING if today > 200 MB.
+    2. Remaining GB: Decodo auto-buys the next GB at 90% usage, so remaining should stay
+       above ~0.1 GB. Below DECODO_MIN_REMAINING_GB = auto-charge failed (wallet likely empty).
+       The wallet balance itself is not exposed by the API."""
     logger.info("=== Decodo quota check started ===")
     api_key = os.environ.get("DECODO_API_KEY", "")
     if not api_key:
         logger.info("DECODO_API_KEY not set — skipping quota check.")
         return
+    headers = {"Authorization": api_key, "Content-Type": "application/json", "User-Agent": "curl/8.5.0"}
     try:
         now = datetime.now(timezone.utc)
         start = (now - timedelta(days=7)).strftime("%Y-%m-%d 00:00:00")
         end = now.strftime("%Y-%m-%d 23:59:59")
-        today_key = now.strftime("%Y-%m-%d 00:00:00")
 
         async with httpx.AsyncClient(timeout=15) as client:
             resp = await client.post(
                 "https://api.decodo.com/api/v2/statistics/traffic",
-                headers={"Authorization": api_key, "Content-Type": "application/json"},
+                headers=headers,
                 json={"proxyType": "residential_proxies", "startDate": start, "endDate": end, "groupBy": "day"},
             )
+            try:
+                remaining = await _decodo_remaining_gb(client, headers)
+            except Exception as e:
+                logger.warning(f"Decodo subscriptions check error: {e}")
+                remaining = None
+
+        remaining_txt = ""
+        if remaining is not None:
+            remaining_gb, limit_gb = remaining
+            if remaining_gb < DECODO_MIN_REMAINING_GB:
+                logger.warning(
+                    f"🚨 DECODO: נשארו {remaining_gb * 1024:.0f} MB ב-GB הנוכחי — החיוב האוטומטי לא בוצע, "
+                    f"כנראה הארנק ריק. להטעין Wallet עכשיו, אחרת הפרוקסי ייעצר."
+                )
+            remaining_txt = f" | נותרו {remaining_gb:.2f}/{limit_gb:g} GB"
+
         if resp.status_code != 200:
             logger.warning(f"Decodo stats API returned {resp.status_code}: {resp.text[:200]}")
             return
@@ -2523,15 +2561,16 @@ async def check_decodo_quota():
 
         if today_mb > 200:
             logger.warning(
-                f"🚨 DECODO SPIKE: היום {today_mb:.1f} MB (ממוצע 7 ימים: {avg_mb:.1f} MB/day). בדוק deployments או גידול חריג במשתמשים."
+                f"🚨 DECODO SPIKE: היום {today_mb:.1f} MB (ממוצע 7 ימים: {avg_mb:.1f} MB/day){remaining_txt}. בדוק deployments או גידול חריג במשתמשים."
             )
         else:
             logger.info(
-                f"✅ Decodo: היום {today_mb:.1f} MB | ממוצע 7 ימים: {avg_mb:.1f} MB/day"
+                f"✅ Decodo: היום {today_mb:.1f} MB | ממוצע 7 ימים: {avg_mb:.1f} MB/day{remaining_txt}"
             )
     except Exception as e:
         logger.warning(f"Decodo quota check error: {e}")
-    logger.info("=== Decodo quota check complete ===")
+    finally:
+        logger.info("=== Decodo quota check complete ===")
 
 
 async def run_hebrew_backfill():
