@@ -645,7 +645,11 @@ def _parse_html_delivery(html: str, asin: str) -> CheckResult:
     if soup.find("input", id="captchacharacters"):
         return CheckResult(asin, ShippingStatus.ERROR, error_message="CAPTCHA detected")
     title_text = (soup.title.string or "").lower() if soup.title else ""
-    if "robot" in title_text or "captcha" in title_text or "validatecaptcha" in title_text:
+    # Title heuristic only when there's no product title — product names like
+    # "Robot Vacuum" otherwise trip it on a real 3MB product page (B0DDT77R9K).
+    if not soup.find(id="productTitle") and (
+        "robot" in title_text or "captcha" in title_text or "validatecaptcha" in title_text
+    ):
         return CheckResult(asin, ShippingStatus.ERROR, error_message="CAPTCHA detected")
 
     # Product name
@@ -792,8 +796,16 @@ async def _is_captcha(page: Page) -> bool:
                 return True
         except Exception:
             pass
+    if "validateCaptcha" in page.url:
+        return True
+    # Title heuristic only when there's no product title (see _parse_html).
+    try:
+        if await page.query_selector("#productTitle"):
+            return False
+    except Exception:
+        pass
     title = (await page.title()).lower()
-    return "robot" in title or "captcha" in title or "validateCaptcha" in page.url
+    return "robot" in title or "captcha" in title
 
 
 # ── Location setup ────────────────────────────────────────────────────────────
