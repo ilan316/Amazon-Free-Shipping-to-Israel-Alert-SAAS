@@ -2406,6 +2406,99 @@ function switchBlogSubTab(name) {
     btn.style.borderBottomColor = active ? "var(--brand)" : "transparent";
     btn.style.color = active ? "var(--text)" : "var(--text-muted)";
   });
+  if (name === "catalog" && !catalogItems) loadCatalog();
+}
+
+// ── Catalog (prices.html) — weekly availability check + manual removal ──
+let catalogItems = null;
+const CATALOG_STATUS_LABEL = { free: "משלוח חינם", paid: "משלוח בתשלום", no_ship: "לא נשלח לישראל", not_found: "לא קיים", unknown: "לא ידוע", error: "שגיאה" };
+
+function _catEsc(v) {
+  return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+async function loadCatalog() {
+  const listEl = document.getElementById("catalog-list");
+  if (!listEl) return;
+  listEl.innerHTML = '<div style="color:var(--text-muted);">טוען…</div>';
+  const res = await apiFetch("/admin/catalog");
+  if (!res || !res.ok) { listEl.innerHTML = '<div style="color:var(--text-muted);">שגיאה בטעינה</div>'; return; }
+  const data = await res.json();
+  catalogItems = data.items || [];
+  renderCatalog();
+}
+
+function renderCatalog() {
+  const listEl = document.getElementById("catalog-list");
+  if (!listEl || !catalogItems) return;
+  const q = (document.getElementById("catalog-search").value || "").trim().toLowerCase();
+  const f = document.getElementById("catalog-filter").value;
+  const rows = catalogItems.filter(it => {
+    if (q && !(String(it.title || "").toLowerCase().includes(q) || String(it.asin).toLowerCase().includes(q))) return false;
+    if (f === "unavailable") return it.last_status === "no_ship" || it.last_status === "not_found";
+    if (f === "paid") return it.flag === "paid";
+    if (f === "price_changed") return it.flag === "price_changed";
+    if (f === "removed") return !it.in_catalog;
+    return true;
+  });
+  const live = catalogItems.filter(i => i.in_catalog).length;
+  const unavailable = catalogItems.filter(i => i.last_status === "no_ship" || i.last_status === "not_found").length;
+  document.getElementById("catalog-summary").textContent =
+    `${live} בקטלוג · ${catalogItems.length - live} הוסרו · ${unavailable} לא זמינים בבדיקה האחרונה · מוצגים ${rows.length}`;
+  if (!rows.length) { listEl.innerHTML = '<div style="color:var(--text-muted); padding:10px 0;">אין תוצאות.</div>'; return; }
+  listEl.innerHTML = rows.map(it => {
+    const link = `https://www.amzfreeil.com/blog/${encodeURIComponent(it.slug)}.html`;
+    const checked = it.last_checked_at ? new Date(it.last_checked_at).toLocaleDateString("he-IL") : "טרם נבדק";
+    const st = it.last_status ? (CATALOG_STATUS_LABEL[it.last_status] || it.last_status) : "–";
+    const bad = it.last_status === "no_ship" || it.last_status === "not_found";
+    const tab = it.market === "il" ? "מול ישראל" : "לא בארץ";
+    let flag = "";
+    if (it.flag === "paid") flag = '<span style="color:#b26a00;">💸 משלוח בתשלום</span>';
+    if (it.flag === "price_changed") flag = `<span style="color:#b26a00;">📈 מחיר: ₪${_catEsc(it.review_price)} → ₪${_catEsc(it.last_price)}</span>`;
+    const removed = !it.in_catalog
+      ? `<span style="color:#c0392b;">הוסר מהקטלוג (${it.removed_reason === "auto" ? "אוטומטי" : "ידני"})</span>` : "";
+    const btn = (label, fn, danger) =>
+      `<button onclick="${fn}" style="background:#fff;color:${danger ? "#c0392b" : "var(--brand)"};border:1px solid ${danger ? "#c0392b" : "var(--brand)"};padding:4px 10px;border-radius:6px;cursor:pointer;font-size:0.75rem;font-weight:600;white-space:nowrap;">${label}</button>`;
+    const actions = (it.in_catalog
+      ? btn("הסר מהקטלוג", `catalogAction('${it.asin}','remove')`)
+      : btn("החזר לקטלוג", `catalogAction('${it.asin}','restore')`))
+      + btn("מחק סקירה", `catalogAction('${it.asin}','delete')`, true);
+    return `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border:1px solid ${bad ? "#e6a5a0" : "var(--border)"};border-radius:8px;margin-bottom:6px;background:var(--surface);">
+        <div style="min-width:0;flex:1;">
+          <a href="${link}" target="_blank" rel="noopener" style="font-weight:600;color:inherit;text-decoration:none;">${_catEsc(it.title || it.slug)}</a>${it.protected ? ' <span title="מופיע במדריך — לא יימחק אוטומטית">🔒</span>' : ""}
+          <div style="font-size:0.76rem;color:var(--text-muted);display:flex;gap:10px;flex-wrap:wrap;">
+            <span dir="ltr">${_catEsc(it.asin)}</span><span>${tab}</span>
+            <span style="${bad ? "color:#c0392b;font-weight:600;" : ""}">${st}${it.streak ? ` (${it.streak} ברצף)` : ""}</span>
+            <span>נבדק: ${checked}</span><span>👁 ${it.views || 0}</span>${flag}${removed}
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;">${actions}</div>
+      </div>`;
+  }).join("");
+}
+
+async function catalogAction(asin, action) {
+  const it = (catalogItems || []).find(i => i.asin === asin);
+  const name = it ? (it.title || it.slug) : asin;
+  if (action === "delete" && !confirm(`למחוק לגמרי את הסקירה "${name}"?\nהדף יחזיר 404 והמוצר לא ייכנס שוב לבלוג.`)) return;
+  if (action === "remove" && !confirm(`להסיר את "${name}" מהקטלוג? הסקירה עצמה נשארת.`)) return;
+  const res = await apiFetch(`/admin/catalog/${encodeURIComponent(asin)}/${action}`, { method: "POST" });
+  if (!res || !res.ok) {
+    let msg = "הפעולה נכשלה";
+    try { const d = await res.json(); if (d.detail) msg += ": " + d.detail; } catch (e) {}
+    alert(msg);
+    return;
+  }
+  await loadCatalog();
+}
+
+async function runCatalogCheck() {
+  if (!confirm("להריץ עכשיו בדיקת זמינות לכל מוצרי הקטלוג? (כ-300 בדיקות דרך Decodo, הדוח יגיע לטלגרם)")) return;
+  const res = await apiFetch("/admin/catalog/run-check", { method: "POST" });
+  if (!res || !res.ok) { alert("ההפעלה נכשלה"); return; }
+  const d = await res.json();
+  alert(d.started ? "הבדיקה התחילה. הדוח יישלח לטלגרם בסיום." : "בדיקה כבר רצה כרגע.");
 }
 
 function exportBlogCandidatesCsv() {

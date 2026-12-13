@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import String, Integer, Boolean, Text, DateTime, ForeignKey, UniqueConstraint, Index
+from sqlalchemy import String, Integer, Boolean, Text, DateTime, Float, ForeignKey, UniqueConstraint, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from backend.database import Base
 
@@ -299,3 +299,27 @@ class PriceHistory(Base):
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
 
     __table_args__ = (Index("ix_price_history_product_time", "product_id", "recorded_at"),)
+
+
+class CatalogCheck(Base):
+    """Weekly availability state of every review card in www prices.html.
+
+    unavailable_streak counts consecutive weekly checks that came back NOT_FOUND/NO_SHIP.
+    ≥2 → card removed from the catalog (card_html kept so it can be restored);
+    ≥4 → the review itself is deleted (deleted_at set). ERROR/UNKNOWN never move it.
+    """
+    __tablename__ = "catalog_checks"
+
+    asin: Mapped[str] = mapped_column(String(10), primary_key=True)
+    slug: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    title: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    unavailable_streak: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    removed_from_catalog_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    removed_reason: Mapped[str | None] = mapped_column(String(10), nullable=True)  # auto / manual
+    card_html: Mapped[str | None] = mapped_column(Text, nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    review_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    flag: Mapped[str | None] = mapped_column(String(20), nullable=True)  # paid / price_changed

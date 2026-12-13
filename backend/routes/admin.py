@@ -3339,3 +3339,125 @@ async def rescue_draft_from_dismissed(
         db.add(BlogDraft(asin=body.asin, slug=body.slug, title=body.title))
     await db.commit()
     return {"message": "rescued", "asin": body.asin, "slug": body.slug}
+
+
+# ── Catalog (www prices.html) — review list + weekly availability check ──────
+def _iso(d):
+    return d.isoformat() if d else None
+
+
+@router.get("/catalog")
+async def admin_catalog(
+    admin: Annotated[User, Depends(get_current_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    from backend import catalog_utils as cu
+    from backend.models import CatalogCheck
+    try:
+        html, _ = await get_github_file(cu.PRICES_PATH)
+    except Exception as e:
+        raise HTTPException(502, f"cannot read prices.html: {e}")
+    cards = cu.parse_catalog(html)
+    rows = {r.asin: r for r in (await db.execute(select(CatalogCheck))).scalars().all()}
+    live = {c["asin"] for c in cards}
+    items = []
+    for c in cards:
+        r = rows.get(c["asin"])
+        items.append({"asin": c["asin"], "slug": c["slug"], "title": c["title"],
+                      "market": c["market"], "in_catalog": True, "removed_reason": None})
+    for r in rows.values():
+        if r.asin not in live and r.deleted_at is None and r.removed_from_catalog_at:
+            items.append({"asin": r.asin, "slug": r.slug, "title": r.title, "market": None,
+                          "in_catalog": False, "removed_reason": r.removed_reason})
+    for it in items:
+        r = rows.get(it["asin"])
+        it.update({
+            "last_status": r.last_status if r else None,
+            "streak": r.unavailable_streak if r else 0,
+            "last_checked_at": _iso(r.last_checked_at) if r else None,
+            "removed_at": _iso(r.removed_from_catalog_at) if r else None,
+            "flag": r.flag if r else None,
+            "review_price": r.review_price if r else None,
+            "last_price": r.last_price if r else None,
+            "protected": cu.is_protected(it["slug"]),
+        })
+    try:
+        views = await get_product_view_counts([it["asin"] for it in items])
+    except Exception:
+        views = {}
+    for it in items:
+        it["views"] = views.get(it["asin"], 0)
+    return {"items": items, "total_live": len(cards)}
+
+
+@router.post("/catalog/{asin}/remove")
+async def admin_catalog_remove(
+    asin: str,
+    admin: Annotated[User, Depends(get_current_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    from backend import catalog_utils as cu
+    from backend.models import CatalogCheck
+    html, _ = await get_github_file(cu.PRICES_PATH)
+    card = next((c for c in cu.parse_catalog(html) if c["asin"] == asin), None)
+    if card is None:
+        raise HTTPException(404, "card not in prices.html")
+    removed = await cu.remove_cards({card["slug"]}, f"catalog: manual remove {card['slug']}")
+    if card["slug"] not in removed:
+        raise HTTPException(500, "card was not removed")
+    r = await db.get(CatalogCheck, asin)
+    if r is None:
+        r = CatalogCheck(asin=asin, unavailable_streak=0)
+        db.add(r)
+    r.slug, r.title = card["slug"], card["title"]
+    r.card_html = removed[card["slug"]]
+    r.removed_from_catalog_at, r.removed_reason = datetime.now(timezone.utc), "manual"
+    await db.commit()
+    return {"ok": True}
+
+
+@router.post("/catalog/{asin}/restore")
+async def admin_catalog_restore(
+    asin: str,
+    admin: Annotated[User, Depends(get_current_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    from backend import catalog_utils as cu
+    from backend.models import CatalogCheck
+    r = await db.get(CatalogCheck, asin)
+    if r is None or not r.card_html or r.deleted_at:
+        raise HTTPException(404, "nothing to restore")
+    await cu.restore_cards([r.card_html], f"catalog: manual restore {r.slug}")
+    r.removed_from_catalog_at, r.removed_reason, r.unavailable_streak = None, None, 0
+    await db.commit()
+    return {"ok": True}
+
+
+@router.post("/catalog/{asin}/delete")
+async def admin_catalog_delete(
+    asin: str,
+    admin: Annotated[User, Depends(get_current_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    from backend import catalog_utils as cu
+    from backend.models import CatalogCheck
+    r = await db.get(CatalogCheck, asin)
+    slug = r.slug if r else None
+    if slug is None:
+        html, _ = await get_github_file(cu.PRICES_PATH)
+        card = next((c for c in cu.parse_catalog(html) if c["asin"] == asin), None)
+        slug = card["slug"] if card else None
+    res = await cu.delete_review(asin, slug, db)
+    if r is not None:
+        r.deleted_at = datetime.now(timezone.utc)
+    await db.commit()
+    return {"ok": True, **res}
+
+
+@router.post("/catalog/run-check")
+async def admin_catalog_run_check(admin: Annotated[User, Depends(get_current_admin)]):
+    from backend.scheduler import run_weekly_catalog_check, _catalog_check_lock
+    if _catalog_check_lock.locked():
+        return {"started": False, "message": "already running"}
+    asyncio.create_task(run_weekly_catalog_check())
+    return {"started": True}

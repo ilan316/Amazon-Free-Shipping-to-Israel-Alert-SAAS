@@ -2639,3 +2639,152 @@ async def run_hebrew_backfill():
         await db.commit()
 
     logger.info(f"Hebrew backfill: updated {updated}/{len(products)} products ({rejected} rejected).")
+
+
+# ── Weekly catalog availability check (www prices.html) ──────────────────────
+# Approved 14/12/26: 2 consecutive unavailable → card off the catalog,
+# 4 → review fully deleted, back in stock → counter reset + card restored (auto only).
+_catalog_check_lock = asyncio.Lock()
+
+
+async def run_weekly_catalog_check() -> dict:
+    from backend import catalog_utils as cu
+    from backend.blog_utils import get_github_file
+    from backend.models import CatalogCheck
+
+    if _catalog_check_lock.locked():
+        logger.info("[catalog] check already running — skipped")
+        return {"skipped": True}
+    async with _catalog_check_lock:
+        started = datetime.now(timezone.utc)
+        try:
+            html, _ = await get_github_file(cu.PRICES_PATH)
+        except Exception as e:
+            logger.error(f"[catalog] cannot read prices.html: {e}")
+            await send_telegram(f"⚠️ בדיקת קטלוג: לא ניתן לקרוא את prices.html ({e})")
+            return {"error": str(e)}
+        cards = cu.parse_catalog(html)
+        live = {c["asin"]: c for c in cards}
+
+        async with AsyncSessionLocal() as db:
+            rows = {r.asin: r for r in (await db.execute(select(CatalogCheck))).scalars().all()}
+            # Sync: every live card has a row and counts as in-catalog.
+            for a, c in live.items():
+                r = rows.get(a)
+                if r is None:
+                    r = CatalogCheck(asin=a, unavailable_streak=0)
+                    db.add(r)
+                    rows[a] = r
+                r.slug, r.title = c["slug"], c["title"]
+                if r.removed_from_catalog_at is not None:
+                    # Card is back on the page (manual edit / new publish) — treat as live.
+                    r.removed_from_catalog_at, r.removed_reason = None, None
+                r.deleted_at = None
+            await db.commit()
+
+            targets = [r for r in rows.values() if r.deleted_at is None and (
+                r.asin in live or r.removed_reason == "auto")]
+            pairs = [(r.asin, f"https://www.amazon.com/dp/{r.asin}") for r in targets]
+
+            results: dict[str, CheckResult] = {}
+            for i in range(0, len(pairs), 20):
+                chunk = pairs[i:i + 20]
+                try:
+                    for res in await browser_manager.check_many(chunk):
+                        results[res.asin] = res
+                except Exception as e:
+                    logger.warning(f"[catalog] chunk {i // 20} failed: {e}")
+                await asyncio.sleep(5)
+
+            statuses = {a: res.status.value.lower() for a, res in results.items()}
+            counts: dict[str, int] = {}
+            for s in statuses.values():
+                counts[s] = counts.get(s, 0) + 1
+            braked = cu.brake_tripped(list(statuses.values()))
+
+            to_remove, to_restore, to_delete, protected, flagged = [], [], [], [], []
+            now = datetime.now(timezone.utc)
+            for r in targets:
+                res = results.get(r.asin)
+                if res is None:
+                    continue
+                st = statuses[r.asin]
+                state = {
+                    "unavailable_streak": r.unavailable_streak, "slug": r.slug,
+                    "removed_from_catalog_at": r.removed_from_catalog_at,
+                    "removed_reason": r.removed_reason, "review_price": r.review_price,
+                }
+                d = cu.decide(state, st, cu.price_to_float(res.last_price))
+                r.last_status, r.last_checked_at = st, now
+                if braked:
+                    continue  # record what we saw, change nothing
+                new = d["row"]
+                r.unavailable_streak = new["unavailable_streak"]
+                if "flag" in new:
+                    r.flag = new["flag"]
+                    r.last_price = new.get("last_price", r.last_price)
+                    r.review_price = new.get("review_price", r.review_price)
+                    if r.flag and r.asin in live:
+                        flagged.append(r)
+                {"remove": to_remove, "restore": to_restore, "delete": to_delete,
+                 "protected_alert": protected}.get(d["action"], []).append(r)
+            await db.commit()
+
+            failures = []
+            if to_remove:
+                try:
+                    removed = await cu.remove_cards(
+                        {r.slug for r in to_remove},
+                        f"catalog: auto-remove {len(to_remove)} unavailable cards")
+                    for r in to_remove:
+                        if r.slug in removed:
+                            r.card_html = removed[r.slug]
+                            r.removed_from_catalog_at, r.removed_reason = now, "auto"
+                except Exception as e:
+                    failures.append(f"remove: {e}")
+                await db.commit()
+            if to_restore:
+                try:
+                    await cu.restore_cards([r.card_html for r in to_restore if r.card_html],
+                                           f"catalog: restore {len(to_restore)} cards back in stock")
+                    for r in to_restore:
+                        r.removed_from_catalog_at, r.removed_reason = None, None
+                except Exception as e:
+                    failures.append(f"restore: {e}")
+                await db.commit()
+            for r in to_delete:
+                try:
+                    await cu.delete_review(r.asin, r.slug, db)
+                    r.deleted_at = now
+                    await db.commit()
+                except Exception as e:
+                    await db.rollback()
+                    failures.append(f"delete {r.asin}: {e}")
+
+        mins = (datetime.now(timezone.utc) - started).total_seconds() / 60
+        lines = [f"🗂 בדיקת קטלוג שבועית — {len(results)}/{len(pairs)} נבדקו ({mins:.0f} דק')",
+                 "סטטוסים: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))]
+        if braked:
+            lines.append("🛑 בלם: יותר מ-30% 'לא זמין' — כנראה תקלת פרוקסי. לא בוצעה שום פעולה.")
+        names = lambda rs: ", ".join((r.title or r.asin)[:40] for r in rs[:10])
+        if to_remove:
+            lines.append(f"⬇️ הוסרו מהקטלוג ({len(to_remove)}): {names(to_remove)}")
+        if to_restore:
+            lines.append(f"⬆️ חזרו לקטלוג ({len(to_restore)}): {names(to_restore)}")
+        if to_delete:
+            lines.append(f"🗑 נמחקו ({len(to_delete)}): {names(to_delete)}")
+        if protected:
+            lines.append(f"🔒 מוגנות, לא זמינות 4+ שבועות — לטיפול ידני: {names(protected)}")
+        paid = [r for r in flagged if r.flag == "paid"]
+        changed = [r for r in flagged if r.flag == "price_changed"]
+        if paid:
+            lines.append(f"💸 משלוח בתשלום ({len(paid)}) — ראה אדמין › קטלוג")
+        if changed:
+            lines.append(f"📈 מחיר השתנה >10% ({len(changed)}) — ראה אדמין › קטלוג")
+        if failures:
+            lines.append("❌ " + "; ".join(failures)[:500])
+        await send_telegram("\n".join(lines))
+        logger.info("[catalog] " + " | ".join(lines))
+        return {"checked": len(results), "counts": counts, "braked": braked,
+                "removed": len(to_remove), "restored": len(to_restore),
+                "deleted": len(to_delete), "protected": len(protected), "failures": failures}
