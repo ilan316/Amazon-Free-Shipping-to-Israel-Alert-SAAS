@@ -2696,7 +2696,23 @@ async def run_weekly_catalog_check() -> dict:
                     logger.warning(f"[catalog] chunk {i // 20} failed: {e}")
                 await asyncio.sleep(5)
 
+            # "Gone from Amazon" deletes immediately — confirm it with a second fetch first.
+            nf = [(a, f"https://www.amazon.com/dp/{a}") for a, res in results.items()
+                  if res.status.value.lower() == "not_found"]
+            if nf:
+                await asyncio.sleep(10)
+                try:
+                    for res in await browser_manager.check_many(nf):
+                        if res.status.value.lower() != "not_found":
+                            results[res.asin] = res
+                except Exception as e:
+                    logger.warning(f"[catalog] not_found recheck failed: {e}")
+                    for a, _ in nf:
+                        results.pop(a, None)  # unconfirmed — skip this week
+
             statuses = {a: res.status.value.lower() for a, res in results.items()}
+            oos = {a for a, res in results.items()
+                   if statuses[a] == "no_ship" and cu.is_out_of_stock(res.raw_text)}
             counts: dict[str, int] = {}
             for s in statuses.values():
                 counts[s] = counts.get(s, 0) + 1
@@ -2771,10 +2787,20 @@ async def run_weekly_catalog_check() -> dict:
             lines.append(f"⬇️ הוסרו מהקטלוג ({len(to_remove)}): {names(to_remove)}")
         if to_restore:
             lines.append(f"⬆️ חזרו לקטלוג ({len(to_restore)}): {names(to_restore)}")
-        if to_delete:
-            lines.append(f"🗑 נמחקו ({len(to_delete)}): {names(to_delete)}")
+        gone = [r for r in to_delete if r.last_status == "not_found"]
+        expired = [r for r in to_delete if r.last_status != "not_found"]
+        if gone:
+            lines.append(f"🗑 נמחקו — לא קיימים יותר באמזון ({len(gone)}): {names(gone)}")
+        if expired:
+            lines.append(f"🗑 נמחקו — {cu.DELETE_AT - 1} שבועות בלי משלוח/מלאי ({len(expired)}): {names(expired)}")
+        watch = [r for r in targets if r.deleted_at is None and r.last_status == "no_ship"
+                 and r.asin in results and not braked]
+        if watch:
+            n_oos = sum(r.asin in oos for r in watch)
+            lines.append(f"⏳ במעקב — לא נשלח לארץ {len(watch) - n_oos}, אזל מהמלאי {n_oos} "
+                         f"(יימחקו אחרי {cu.DELETE_AT - 1} שבועות בלי שינוי)")
         if protected:
-            lines.append(f"🔒 מוגנות, לא זמינות 4+ שבועות — לטיפול ידני: {names(protected)}")
+            lines.append(f"🔒 מוגנות (במדריך) — היו נמחקות, לטיפול ידני: {names(protected)}")
         paid = [r for r in flagged if r.flag == "paid"]
         changed = [r for r in flagged if r.flag == "price_changed"]
         if paid:

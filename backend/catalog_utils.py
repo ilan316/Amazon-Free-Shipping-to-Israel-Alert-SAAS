@@ -175,25 +175,36 @@ def price_to_float(price: str | None) -> float | None:
 # ── Weekly decision ─────────────────────────────────────────────────────────
 UNAVAILABLE = {"not_found", "no_ship"}
 AVAILABLE = {"free", "paid"}
-REMOVE_AT = 2
-DELETE_AT = 4
+DELETE_AT = 5      # first "no ship / out of stock" + 4 more weekly checks -> delete
 BRAKE_RATIO = 0.30
 PRICE_CHANGE = 0.10
+_OOS_PHRASES = ("currently unavailable", "out of stock", "temporarily out of stock")
+
+
+def is_out_of_stock(raw_text: str | None) -> bool:
+    t = (raw_text or "").lower()
+    return any(p in t for p in _OOS_PHRASES)
 
 
 def decide(row: dict, status: str, price: float | None) -> dict:
     """Pure function: given a row's current state and this week's result, return the new
-    state plus an action: none / remove / delete / restore / protected_alert."""
+    state plus an action: none / delete / restore / protected_alert.
+
+    Rules (user, 14/12/26):
+      ships to Israel (free/paid) -> streak reset, keep checking weekly
+      no_ship (incl. out of stock) -> weekly for 4 weeks, then delete if unchanged
+      not_found (gone from Amazon) -> delete immediately
+    """
     new = dict(row)
     action = "none"
     in_catalog = row.get("removed_from_catalog_at") is None
-    if status in UNAVAILABLE:
+    if status == "not_found":
         new["unavailable_streak"] = row.get("unavailable_streak", 0) + 1
-        streak = new["unavailable_streak"]
-        if streak >= DELETE_AT:
+        action = "protected_alert" if is_protected(row.get("slug")) else "delete"
+    elif status in UNAVAILABLE:
+        new["unavailable_streak"] = row.get("unavailable_streak", 0) + 1
+        if new["unavailable_streak"] >= DELETE_AT:
             action = "protected_alert" if is_protected(row.get("slug")) else "delete"
-        elif streak >= REMOVE_AT and in_catalog:
-            action = "remove"
     elif status in AVAILABLE:
         new["unavailable_streak"] = 0
         if not in_catalog and row.get("removed_reason") == "auto":
