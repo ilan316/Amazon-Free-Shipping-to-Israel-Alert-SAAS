@@ -2684,8 +2684,24 @@ async def run_weekly_catalog_check() -> dict:
 
             targets = [r for r in rows.values() if r.deleted_at is None and (
                 r.asin in live or r.removed_reason == "auto")]
-            pairs = [(r.asin, f"https://www.amazon.com/dp/{r.asin}") for r in targets]
+            # Phase 1 — Creators API for everyone (free).
+            try:
+                api = await cu.fetch_availability([r.asin for r in targets])
+            except Exception as e:
+                logger.error(f"[catalog] Creators API unavailable: {e}")
+                await send_telegram(f"⚠️ בדיקת קטלוג בוטלה: Creators API לא זמין ({e})")
+                return {"error": f"api: {e}"}
+            api_err = sum(v["state"] == "error" for v in api.values())
+            if targets and api_err / len(targets) > 0.5:
+                await send_telegram(f"⚠️ בדיקת קטלוג בוטלה: {api_err}/{len(targets)} שגיאות ב-Creators API")
+                return {"error": "api errors"}
 
+            # Phase 2 — Decodo only where Israel shipping must be (re)checked.
+            week = started.isocalendar()[1]
+            dec_targets = [r for r in targets if cu.needs_decodo(
+                {"asin": r.asin, "unavailable_streak": r.unavailable_streak,
+                 "removed_reason": r.removed_reason}, api[r.asin]["state"], week)]
+            pairs = [(r.asin, f"https://www.amazon.com/dp/{r.asin}") for r in dec_targets]
             results: dict[str, CheckResult] = {}
             for i in range(0, len(pairs), 20):
                 chunk = pairs[i:i + 20]
@@ -2696,9 +2712,10 @@ async def run_weekly_catalog_check() -> dict:
                     logger.warning(f"[catalog] chunk {i // 20} failed: {e}")
                 await asyncio.sleep(5)
 
-            # "Gone from Amazon" deletes immediately — confirm it with a second fetch first.
+            # "Gone from Amazon" deletes immediately — confirm with a second fetch first.
             nf = [(a, f"https://www.amazon.com/dp/{a}") for a, res in results.items()
-                  if res.status.value.lower() == "not_found"]
+                  if res.status.value.lower() == "not_found"
+                  and api[a]["state"] in ("missing", "inaccessible")]
             if nf:
                 await asyncio.sleep(10)
                 try:
@@ -2710,27 +2727,34 @@ async def run_weekly_catalog_check() -> dict:
                     for a, _ in nf:
                         results.pop(a, None)  # unconfirmed — skip this week
 
-            statuses = {a: res.status.value.lower() for a, res in results.items()}
-            oos = {a for a, res in results.items()
-                   if statuses[a] == "no_ship" and cu.is_out_of_stock(res.raw_text)}
+            statuses: dict[str, str] = {}
+            for r in targets:
+                res = results.get(r.asin)
+                st = cu.final_status(api[r.asin]["state"],
+                                     res.status.value.lower() if res else None)
+                if st is not None:
+                    statuses[r.asin] = st
+            oos = {a for a, st in statuses.items() if st == "no_ship" and (
+                api[a]["state"] == "oos"
+                or (a in results and cu.is_out_of_stock(results[a].raw_text)))}
             counts: dict[str, int] = {}
-            for s in statuses.values():
-                counts[s] = counts.get(s, 0) + 1
+            for st in statuses.values():
+                counts[st] = counts.get(st, 0) + 1
             braked = cu.brake_tripped(list(statuses.values()))
 
             to_remove, to_restore, to_delete, protected, flagged = [], [], [], [], []
             now = datetime.now(timezone.utc)
             for r in targets:
-                res = results.get(r.asin)
-                if res is None:
+                st = statuses.get(r.asin)
+                if st is None:
                     continue
-                st = statuses[r.asin]
+                res = results.get(r.asin)
                 state = {
                     "unavailable_streak": r.unavailable_streak, "slug": r.slug,
                     "removed_from_catalog_at": r.removed_from_catalog_at,
                     "removed_reason": r.removed_reason, "review_price": r.review_price,
                 }
-                d = cu.decide(state, st, cu.price_to_float(res.last_price))
+                d = cu.decide(state, st, cu.price_to_float(res.last_price) if res else None)
                 r.last_status, r.last_checked_at = st, now
                 if braked:
                     continue  # record what we saw, change nothing
@@ -2778,7 +2802,8 @@ async def run_weekly_catalog_check() -> dict:
                     failures.append(f"delete {r.asin}: {e}")
 
         mins = (datetime.now(timezone.utc) - started).total_seconds() / 60
-        lines = [f"🗂 בדיקת קטלוג שבועית — {len(results)}/{len(pairs)} נבדקו ({mins:.0f} דק')",
+        lines = [f"🗂 בדיקת קטלוג שבועית — {len(statuses)}/{len(targets)} הוכרעו ({mins:.0f} דק')",
+                 f"API: {len(api) - api_err} נבדקו בחינם · Decodo: {len(results)}/{len(pairs)} (משלוח לישראל)",
                  "סטטוסים: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))]
         if braked:
             lines.append("🛑 בלם: יותר מ-30% 'לא זמין' — כנראה תקלת פרוקסי. לא בוצעה שום פעולה.")
@@ -2794,7 +2819,7 @@ async def run_weekly_catalog_check() -> dict:
         if expired:
             lines.append(f"🗑 נמחקו — {cu.DELETE_AT - 1} שבועות בלי משלוח/מלאי ({len(expired)}): {names(expired)}")
         watch = [r for r in targets if r.deleted_at is None and r.last_status == "no_ship"
-                 and r.asin in results and not braked]
+                 and r.asin in statuses and not braked]
         if watch:
             n_oos = sum(r.asin in oos for r in watch)
             lines.append(f"⏳ במעקב — לא נשלח לארץ {len(watch) - n_oos}, אזל מהמלאי {n_oos} "
@@ -2811,6 +2836,7 @@ async def run_weekly_catalog_check() -> dict:
             lines.append("❌ " + "; ".join(failures)[:500])
         await send_telegram("\n".join(lines))
         logger.info("[catalog] " + " | ".join(lines))
-        return {"checked": len(results), "counts": counts, "braked": braked,
+        return {"checked": len(statuses), "api": len(api) - api_err, "decodo": len(results),
+                "counts": counts, "braked": braked,
                 "removed": len(to_remove), "restored": len(to_restore),
                 "deleted": len(to_delete), "protected": len(protected), "failures": failures}

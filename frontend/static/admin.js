@@ -2411,7 +2411,7 @@ function switchBlogSubTab(name) {
 
 // ── Catalog (prices.html) — weekly availability check + manual removal ──
 let catalogItems = null;
-const CATALOG_STATUS_LABEL = { free: "משלוח חינם", paid: "משלוח בתשלום", no_ship: "לא נשלח לישראל", not_found: "לא קיים", unknown: "לא ידוע", error: "שגיאה" };
+const CATALOG_STATUS_LABEL = { free: "משלוח חינם", paid: "משלוח בתשלום", no_ship: "לא נשלח לישראל", not_found: "לא קיים", in_stock: "במלאי (משלוח לא נבדק השבוע)", unknown: "לא ידוע", error: "שגיאה" };
 
 function _catEsc(v) {
   return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");

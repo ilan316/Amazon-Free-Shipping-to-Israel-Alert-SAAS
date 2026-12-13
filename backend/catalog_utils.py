@@ -5,8 +5,13 @@ collects every <div class="price-card"> inside the hub and re-sorts them into th
 tab/category. So a restored card only has to land inside the hub — after the first
 prices-grid opener — and the next Action run files it correctly.
 """
+import asyncio
 import logging
+import os
 import re
+import zlib
+
+import httpx
 
 from sqlalchemy import delete, select
 
@@ -226,7 +231,126 @@ def decide(row: dict, status: str, price: float | None) -> dict:
 
 def brake_tripped(statuses: list[str]) -> bool:
     """True if too many results say 'gone' at once — likely a proxy/cookie failure."""
-    decided = [s for s in statuses if s in UNAVAILABLE or s in AVAILABLE]
+    decided = [s for s in statuses if s in UNAVAILABLE or s in AVAILABLE or s == "in_stock"]
     if len(decided) < 10:
         return False
     return sum(s in UNAVAILABLE for s in decided) / len(decided) > BRAKE_RATIO
+
+
+# ── Phase 1: free availability check via the Creators API ───────────────────
+# Approved 14/12/26 to keep Decodo spend down: every product goes through the API weekly
+# (free); only the ones that need an Israel-shipping verdict go to Decodo (see needs_decodo).
+_API_IN_STOCK = {"IN_STOCK", "IN_STOCK_SCARCE", "AVAILABLE_DATE", "PREORDER", "LEADTIME"}
+_API_OOS = {"OUT_OF_STOCK"}
+_ERR_ASIN_RE = re.compile(r"\b([A-Z0-9]{10})\b")
+ROTATION = 4  # in-stock products get an Israel-shipping (Decodo) check once every 4 weeks
+
+
+def _classify_item(item: dict) -> dict:
+    listings = ((item.get("offersV2") or {}).get("listings")) or []
+    types = {((l.get("availability") or {}).get("type") or "").upper() for l in listings}
+    price = None
+    for l in listings:
+        amt = (((l.get("price") or {}).get("money")) or {}).get("amount")
+        if amt is not None:
+            price = float(amt)
+            break
+    msg = ((listings[0].get("availability") or {}).get("message") if listings else "") or ""
+    if types & _API_IN_STOCK:
+        state = "in_stock"
+    elif types and types <= _API_OOS:
+        state = "oos"
+    else:
+        state = "no_offer"  # no listing / unknown type — let Decodo decide, never delete on this
+    return {"state": state, "price_usd": price, "message": msg}
+
+
+async def fetch_availability(asins: list[str]) -> dict[str, dict]:
+    """ASIN -> {"state": in_stock|oos|no_offer|missing|inaccessible|error, "price_usd", "message"}.
+    Raises if the token can't be obtained (caller aborts the run)."""
+    client_id = os.getenv("AMAZON_CLIENT_ID")
+    client_secret = os.getenv("AMAZON_CLIENT_SECRET")
+    partner_tag = os.getenv("AMAZON_AFFILIATE_TAG") or os.getenv("AMAZON_PARTNER_TAG", "amzfreeil-20")
+    marketplace = os.getenv("AMAZON_MARKETPLACE", "www.amazon.com")
+    out: dict[str, dict] = {}
+    async with httpx.AsyncClient(timeout=30) as client:
+        tr = await client.post(
+            "https://api.amazon.com/auth/o2/token",
+            json={"grant_type": "client_credentials", "client_id": client_id,
+                  "client_secret": client_secret, "scope": "creatorsapi::default"},
+            headers={"Content-Type": "application/json"},
+        )
+        tr.raise_for_status()
+        token = tr.json()["access_token"]
+        for i in range(0, len(asins), 10):
+            batch = asins[i:i + 10]
+            data = None
+            for attempt in range(1, 4):
+                try:
+                    r = await client.post(
+                        "https://creatorsapi.amazon/catalog/v1/getItems",
+                        json={"itemIds": batch, "itemIdType": "ASIN", "partnerTag": partner_tag,
+                              "partnerType": "Associates", "marketplace": marketplace,
+                              "resources": ["offersV2.listings.availability",
+                                            "offersV2.listings.price"]},
+                        headers={"Authorization": f"Bearer {token}",
+                                 "Content-Type": "application/json", "x-marketplace": marketplace},
+                    )
+                    if r.status_code == 429 and attempt < 3:
+                        await asyncio.sleep(2 ** attempt)
+                        continue
+                    r.raise_for_status()
+                    data = r.json()
+                except Exception as e:
+                    logger.warning(f"[catalog] getItems batch {i // 10} failed: {e}")
+                break
+            if data is None:
+                for a in batch:
+                    out[a] = {"state": "error", "price_usd": None, "message": ""}
+                continue
+            for item in (data.get("itemsResult") or {}).get("items") or []:
+                if item.get("asin"):
+                    out[item["asin"]] = _classify_item(item)
+            for err in data.get("errors") or []:
+                code = err.get("code") or ""
+                state = ("inaccessible" if code == "ItemNotAccessible"
+                         else "missing" if code in ("InvalidParameterValue", "ItemNotFound")
+                         else "error")
+                for a in _ERR_ASIN_RE.findall(err.get("message") or ""):
+                    if a in batch and a not in out:
+                        out[a] = {"state": state, "price_usd": None, "message": code}
+            for a in batch:
+                out.setdefault(a, {"state": "error", "price_usd": None, "message": "no data"})
+            await asyncio.sleep(1)
+    return out
+
+
+def in_rotation(asin: str, iso_week: int) -> bool:
+    return zlib.crc32(asin.encode()) % ROTATION == iso_week % ROTATION
+
+
+def needs_decodo(row: dict, api_state: str, iso_week: int) -> bool:
+    """Phase 2 targets: anything the API can't settle, anything already being tracked,
+    and a rotating quarter of healthy products (Israel shipping can change silently)."""
+    if api_state in ("missing", "inaccessible", "no_offer"):
+        return True
+    if api_state != "in_stock":
+        return False  # oos is settled by the API; error = skip this week
+    if row.get("unavailable_streak", 0) > 0 or row.get("removed_reason") == "auto":
+        return True
+    return in_rotation(row["asin"], iso_week)
+
+
+def final_status(api_state: str, decodo: str | None) -> str | None:
+    """Combine both phases into the status decide() sees. None = skip this week."""
+    if api_state == "error":
+        return None
+    if api_state == "oos":
+        return "no_ship"  # out of stock -> same 4-week clock as no-ship
+    if api_state == "in_stock":
+        # Decodo's "gone" contradicts a live API listing -> ignore it (proxy noise).
+        return decodo if decodo in ("free", "paid", "no_ship") else "in_stock"
+    # missing / inaccessible / no_offer: only Decodo can decide
+    if decodo == "not_found" and api_state == "no_offer":
+        return None  # API sees the item exists — don't delete on a page fetch alone
+    return decodo if decodo in ("free", "paid", "no_ship", "not_found") else None
