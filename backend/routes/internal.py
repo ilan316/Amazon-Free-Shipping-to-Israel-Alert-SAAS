@@ -420,6 +420,59 @@ async def catalog_asins():
     return {"items": items, "count": len(items)}
 
 
+@router.get("/catalog-report", dependencies=[Depends(_require_secret)])
+async def catalog_report(db: AsyncSession = Depends(get_db)):
+    """Per-product outcome of the catalog check, for the scanner's CSV report.
+
+    applying=True while apply_catalog_results still runs — the scanner waits for False.
+    Rows: every live review + reviews deleted in the latest run.
+    """
+    from datetime import timedelta
+    from backend import catalog_utils as cu
+    from backend.models import CatalogCheck
+    from backend.scheduler import _catalog_check_lock
+
+    applying = _catalog_check_lock.locked()
+    run_at = (await db.execute(select(func.max(CatalogCheck.last_checked_at)))).scalar()
+    q = select(CatalogCheck)
+    if run_at is not None:
+        q = q.where((CatalogCheck.deleted_at.is_(None)) | (CatalogCheck.deleted_at >= run_at))
+    else:
+        q = q.where(CatalogCheck.deleted_at.is_(None))
+    rows = (await db.execute(q)).scalars().all()
+
+    out = []
+    for r in rows:
+        st = r.last_status
+        delete_on = None
+        if r.deleted_at is not None:
+            outcome = "deleted"
+        elif st == "not_found" or (st == "no_ship" and r.first_unavailable_at
+                                   and (datetime.now(timezone.utc) - r.first_unavailable_at).days
+                                   >= cu.UNAVAILABLE_DAYS):
+            outcome = "protected" if cu.is_protected(r.slug) else "pending_delete"
+        elif st == "no_ship":
+            outcome = "watch"
+            if r.first_unavailable_at:
+                delete_on = (r.first_unavailable_at + timedelta(days=cu.UNAVAILABLE_DAYS)).isoformat()
+        elif st is None:
+            outcome = "unchecked"
+        else:
+            outcome = "ok"
+        change = None
+        if r.last_price is not None and r.review_price:
+            change = round((r.last_price - r.review_price) / r.review_price * 100, 1)
+        out.append({
+            "asin": r.asin, "title": r.title, "slug": r.slug, "status": st,
+            "checked_at": r.last_checked_at.isoformat() if r.last_checked_at else None,
+            "last_price": r.last_price, "review_price": r.review_price, "change_pct": change,
+            "flag": r.flag, "outcome": outcome, "delete_on": delete_on,
+            "deleted_at": r.deleted_at.isoformat() if r.deleted_at else None,
+        })
+    return {"applying": applying, "run_at": run_at.isoformat() if run_at else None,
+            "count": len(out), "rows": out}
+
+
 @router.post("/catalog-results", dependencies=[Depends(_require_secret)])
 async def catalog_results(body: CatalogResultsRequest):
     from backend import catalog_utils as cu
