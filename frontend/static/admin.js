@@ -2459,16 +2459,14 @@ function renderCatalog() {
       ? `<span style="color:#c0392b;">הוסר מהקטלוג (${it.removed_reason === "auto" ? "אוטומטי" : "ידני"})</span>` : "";
     const btn = (label, fn, danger) =>
       `<button onclick="${fn}" style="background:#fff;color:${danger ? "#c0392b" : "var(--brand)"};border:1px solid ${danger ? "#c0392b" : "var(--brand)"};padding:4px 10px;border-radius:6px;cursor:pointer;font-size:0.75rem;font-weight:600;white-space:nowrap;">${label}</button>`;
-    const actions = (it.in_catalog
-      ? btn("הסר מהקטלוג", `catalogAction('${it.asin}','remove')`)
-      : btn("החזר לקטלוג", `catalogAction('${it.asin}','restore')`))
+    const actions = (it.in_catalog ? "" : btn("החזר לקטלוג", `catalogAction('${it.asin}','restore')`))
       + btn("מחק סקירה", `catalogAction('${it.asin}','delete')`, true);
     return `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border:1px solid ${bad ? "#e6a5a0" : "var(--border)"};border-radius:8px;margin-bottom:6px;background:var(--surface);">
         <div style="min-width:0;flex:1;">
           <a href="${link}" target="_blank" rel="noopener" style="font-weight:600;color:inherit;text-decoration:none;">${_catEsc(it.title || it.slug)}</a>${it.protected ? ' <span title="מופיע במדריך — לא יימחק אוטומטית">🔒</span>' : ""}
           <div style="font-size:0.76rem;color:var(--text-muted);display:flex;gap:10px;flex-wrap:wrap;">
-            <span dir="ltr">${_catEsc(it.asin)}</span><span>${tab}</span>
+            <a href="https://www.amazon.com/dp/${encodeURIComponent(it.asin)}" target="_blank" rel="noopener" dir="ltr" style="color:var(--brand-dark);">${_catEsc(it.asin)} ↗ אמזון</a><span>${tab}</span>
             <span style="${bad ? "color:#c0392b;font-weight:600;" : ""}">${st}${it.streak ? ` (${it.streak} ברצף)` : ""}</span>
             <span>נבדק: ${checked}</span><span>👁 ${it.views || 0}</span>${flag}${removed}
           </div>
@@ -2481,7 +2479,7 @@ function renderCatalog() {
 async function catalogAction(asin, action) {
   const it = (catalogItems || []).find(i => i.asin === asin);
   const name = it ? (it.title || it.slug) : asin;
-  if (action === "delete" && !confirm(`למחוק לגמרי את הסקירה "${name}"?\nהדף יחזיר 404 והמוצר לא ייכנס שוב לבלוג.`)) return;
+  if (action === "delete" && !confirm(`למחוק לגמרי את הסקירה "${name}"?\nהסקירה תוסר גם מעמוד הסקירות (prices.html), הדף יחזיר 404 והמוצר לא ייכנס שוב לבלוג.`)) return;
   if (action === "remove" && !confirm(`להסיר את "${name}" מהקטלוג? הסקירה עצמה נשארת.`)) return;
   const res = await apiFetch(`/admin/catalog/${encodeURIComponent(asin)}/${action}`, { method: "POST" });
   if (!res || !res.ok) {
