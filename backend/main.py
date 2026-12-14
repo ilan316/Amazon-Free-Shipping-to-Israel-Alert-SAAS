@@ -438,7 +438,7 @@ async def public_free_products():
             .where(Product.last_status == "FREE")
             .where(
                 or_(
-                    Product.source == "scanner",
+                    Product.source.in_(("scanner", "scanner_models")),
                     Product.last_checked >= cutoff,
                 )
             )

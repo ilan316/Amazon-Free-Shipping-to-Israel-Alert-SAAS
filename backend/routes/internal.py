@@ -12,7 +12,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Header, HTTPException, Depends
 from pydantic import BaseModel
-from sqlalchemy import select, delete, func
+from sqlalchemy import select, delete, func, case
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -47,8 +47,15 @@ class SyncProduct(BaseModel):
     description: str = ""
 
 
+# Scanner run kinds. Each kind owns its products: a sync replaces only the products
+# of its own kind, so a category scan never wipes model-check products and vice versa.
+SCANNER_SOURCES = ("scanner", "scanner_models")
+_KIND_TO_SOURCE = {"categories": "scanner", "models": "scanner_models"}
+
+
 class SyncRequest(BaseModel):
     products: list[SyncProduct]
+    kind: str = "categories"   # "categories" | "models" — older scanner builds send nothing
 
 
 @router.post("/sync-products", dependencies=[Depends(_require_secret)])
@@ -61,8 +68,13 @@ async def sync_products(
     - Upserts all incoming products with source='scanner', last_status='FREE'.
       For ASINs a user tracks, only content fields are refreshed — status, price,
       last_checked and error count belong to the checker.
-    - Deletes scanner products whose ASIN is not in the incoming list.
+    - Deletes products of the same run kind whose ASIN is not in the incoming list.
+      kind="categories" → source 'scanner'; kind="models" → source 'scanner_models'.
+      An ASIN found by both stays 'scanner' (category scan owns it).
     """
+    if body.kind not in _KIND_TO_SOURCE:
+        raise HTTPException(status_code=422, detail=f"unknown kind {body.kind!r}")
+    run_source = _KIND_TO_SOURCE[body.kind]
     now = datetime.now(timezone.utc)
     incoming_asins = {p.asin for p in body.products}
 
@@ -87,7 +99,7 @@ async def sync_products(
             last_status="FREE",
             last_checked=now,
             free_since=now,
-            source="scanner",
+            source=run_source,
             raw_text="",
             consecutive_errors=0,
             last_price=p.last_price or None,
@@ -98,8 +110,13 @@ async def sync_products(
             amazon_category=p.amazon_category or None,
             description=p.description or None,
         )
+        if run_source == "scanner":
+            new_source = "scanner"
+        else:
+            # Don't steal an ASIN from the category scan; take it from 'user' or itself.
+            new_source = case((Product.source == "scanner", "scanner"), else_=run_source)
         set_ = {
-            "source": "scanner",
+            "source": new_source,
             "image_url": stmt.excluded.image_url,
             "image_urls": stmt.excluded.image_urls,
             # Keep previously found videos when a scan (or an older scanner build)
@@ -134,7 +151,7 @@ async def sync_products(
     tracked = select(UserProduct.product_id).distinct()
     delete_result = await db.execute(
         delete(Product).where(
-            Product.source == "scanner",
+            Product.source == run_source,
             Product.id.not_in(tracked),
             Product.asin.not_in(incoming_asins) if incoming_asins else True,
         )
@@ -143,7 +160,7 @@ async def sync_products(
 
     kept = (await db.execute(
         select(func.count()).select_from(Product).where(
-            Product.source == "scanner",
+            Product.source == run_source,
             Product.id.in_(tracked),
             Product.asin.not_in(incoming_asins) if incoming_asins else True,
         )
@@ -160,8 +177,8 @@ async def sync_products(
 
     await db.commit()
 
-    logger.info(f"sync-products: synced={synced}, removed={removed}, kept_tracked={kept}, kept_checker_status={kept_status}")
-    return {"synced": synced, "removed": removed, "kept_tracked": kept, "kept_checker_status": kept_status}
+    logger.info(f"sync-products[{body.kind}]: synced={synced}, removed={removed}, kept_tracked={kept}, kept_checker_status={kept_status}")
+    return {"kind": body.kind, "synced": synced, "removed": removed, "kept_tracked": kept, "kept_checker_status": kept_status}
 
 
 @router.get("/product-stats", dependencies=[Depends(_require_secret)])
@@ -200,7 +217,7 @@ async def scanner_incomplete(db: Annotated[AsyncSession, Depends(get_db)]):
     rows = (await db.execute(
         select(Product.asin, Product.name, Product.name_he, Product.description, Product.image_url, Product.image_urls)
         .where(
-            Product.source == "scanner",
+            Product.source.in_(SCANNER_SOURCES),
             or_(
                 (Product.image_url == None) & ((Product.image_urls == None) | (Product.image_urls == "[]")),
                 (Product.description == None) | (Product.description == ""),

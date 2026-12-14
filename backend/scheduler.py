@@ -1389,7 +1389,7 @@ async def _pick_verified_free_product(db: AsyncSession, sent_recently, channel: 
     for _ in range(_POST_VERIFY_ATTEMPTS):
         query = select(Product).where(
             Product.last_status == "FREE",
-            Product.source == "scanner",
+            Product.source.in_(("scanner", "scanner_models")),
             Product.asin.not_in(sent_recently),
         )
         if tried:
