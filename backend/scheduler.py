@@ -2646,7 +2646,6 @@ async def run_hebrew_backfill():
 # stock -> delete after 28 days with no change; gone from Amazon -> delete immediately.
 # The scanner (home IP, Israeli location) does the checking; the server only decides.
 _catalog_check_lock = asyncio.Lock()
-CATALOG_STALE_DAYS = 10
 
 
 async def sync_catalog_rows() -> list[dict]:
@@ -2781,19 +2780,3 @@ async def apply_catalog_results(results: list[dict]) -> dict:
         return {"checked": len(rows), "counts": counts, "braked": braked,
                 "restored": len(to_restore), "deleted": len(deleted),
                 "protected": len(protected), "failures": failures}
-
-
-async def run_weekly_catalog_check() -> dict:
-    """Tuesday watchdog: the scanner does the checking — alert if it hasn't reported lately."""
-    from backend.models import CatalogCheck
-
-    async with AsyncSessionLocal() as db:
-        last = (await db.execute(select(func.max(CatalogCheck.last_checked_at)))).scalar()
-    now = datetime.now(timezone.utc)
-    if last is None or (now - last).days >= CATALOG_STALE_DAYS:
-        age = "אף פעם" if last is None else f"לפני {(now - last).days} ימים"
-        await send_telegram(f"⚠️ בדיקת קטלוג: הסקאנר לא דיווח תוצאות ({age}). "
-                            "להריץ 'בדיקת קטלוג' בסקאנר או לבדוק שהאפשרות מסומנת.")
-        logger.warning(f"[catalog] watchdog: last scanner report {last}")
-        return {"stale": True, "last": str(last)}
-    return {"stale": False, "last": str(last)}

@@ -191,7 +191,7 @@ async def lifespan(app: FastAPI):
 
     # Import here to avoid circular imports at module level
     from backend.checker import browser_manager
-    from backend.scheduler import run_global_check_cycle, run_daily_summary, run_weekly_paid_summary, run_weekly_catalog_check
+    from backend.scheduler import run_global_check_cycle, run_daily_summary, run_weekly_paid_summary
 
     await browser_manager.startup()
 
@@ -237,12 +237,13 @@ async def lifespan(app: FastAPI):
         trigger="cron", day_of_week="thu", hour=9, minute=30,
         timezone="Asia/Jerusalem", misfire_grace_time=7200
     ))
-    # Weekly catalog availability check (www prices.html) — Tuesday 04:30, a clear slot
-    # (02:00/02:30/03:00 cleanup jobs, 08:00+ reports). Approved 14/12/26.
-    _upsert_job(run_weekly_catalog_check, "weekly_catalog_check", dict(
-        trigger="cron", day_of_week="tue", hour=4, minute=30,
-        timezone="Asia/Jerusalem", misfire_grace_time=7200
-    ))
+    # The catalog check is manual-only, started from the local scanner (user, 14/12/26).
+    # The old Tuesday 04:30 watchdog lives on in the Postgres jobstore, so remove it.
+    try:
+        scheduler.remove_job("weekly_catalog_check")
+        logger.info("Removed retired job weekly_catalog_check")
+    except Exception:
+        pass
     _upsert_job(run_inactivity_check, "inactivity_check", dict(
         trigger="cron", hour=3, minute=0, timezone="Asia/Jerusalem", misfire_grace_time=600
     ))
