@@ -2641,148 +2641,92 @@ async def run_hebrew_backfill():
     logger.info(f"Hebrew backfill: updated {updated}/{len(products)} products ({rejected} rejected).")
 
 
-# ── Weekly catalog availability check (www prices.html) ──────────────────────
-# Approved 14/12/26: 2 consecutive unavailable → card off the catalog,
-# 4 → review fully deleted, back in stock → counter reset + card restored (auto only).
+# ── Catalog availability (www prices.html) — checked by the local scanner ────
+# Rules (user, 14/12/26): ships to Israel -> keep checking weekly; no_ship / out of
+# stock -> delete after 28 days with no change; gone from Amazon -> delete immediately.
+# The scanner (home IP, Israeli location) does the checking; the server only decides.
 _catalog_check_lock = asyncio.Lock()
+CATALOG_STALE_DAYS = 10
 
 
-async def run_weekly_catalog_check() -> dict:
+async def sync_catalog_rows() -> list[dict]:
+    """Read prices.html, upsert a CatalogCheck row per live card, return what to check."""
     from backend import catalog_utils as cu
     from backend.blog_utils import get_github_file
     from backend.models import CatalogCheck
 
+    html, _ = await get_github_file(cu.PRICES_PATH)
+    live = {c["asin"]: c for c in cu.parse_catalog(html)}
+    async with AsyncSessionLocal() as db:
+        rows = {r.asin: r for r in (await db.execute(select(CatalogCheck))).scalars().all()}
+        for a, c in live.items():
+            r = rows.get(a)
+            if r is None:
+                r = CatalogCheck(asin=a, unavailable_streak=0)
+                db.add(r)
+                rows[a] = r
+            r.slug, r.title = c["slug"], c["title"]
+            if r.removed_from_catalog_at is not None:
+                r.removed_from_catalog_at, r.removed_reason = None, None
+            r.deleted_at = None
+        await db.commit()
+        targets = [r for r in rows.values() if r.deleted_at is None and (
+            r.asin in live or r.removed_reason == "auto")]
+        return [{"asin": r.asin, "url": f"https://www.amazon.com/dp/{r.asin}",
+                 "slug": r.slug, "title": r.title} for r in targets]
+
+
+async def apply_catalog_results(results: list[dict]) -> dict:
+    """results: [{asin, status: free|paid|no_ship|not_found, oos: bool, price: float|None}]."""
+    from backend import catalog_utils as cu
+    from backend.models import CatalogCheck
+
     if _catalog_check_lock.locked():
-        logger.info("[catalog] check already running — skipped")
+        logger.info("[catalog] results already being applied — skipped")
         return {"skipped": True}
     async with _catalog_check_lock:
-        started = datetime.now(timezone.utc)
-        try:
-            html, _ = await get_github_file(cu.PRICES_PATH)
-        except Exception as e:
-            logger.error(f"[catalog] cannot read prices.html: {e}")
-            await send_telegram(f"⚠️ בדיקת קטלוג: לא ניתן לקרוא את prices.html ({e})")
-            return {"error": str(e)}
-        cards = cu.parse_catalog(html)
-        live = {c["asin"]: c for c in cards}
+        by_asin = {r["asin"]: r for r in results}
+        statuses = {a: r["status"] for a, r in by_asin.items()}
+        oos = {a for a, r in by_asin.items() if r["status"] == "no_ship" and r.get("oos")}
+        counts: dict[str, int] = {}
+        for st in statuses.values():
+            counts[st] = counts.get(st, 0) + 1
+        braked = cu.brake_tripped(list(statuses.values()))
+        now = datetime.now(timezone.utc)
+        to_restore, to_delete, protected, flagged, watch = [], [], [], [], []
+        failures: list[str] = []
 
         async with AsyncSessionLocal() as db:
-            rows = {r.asin: r for r in (await db.execute(select(CatalogCheck))).scalars().all()}
-            # Sync: every live card has a row and counts as in-catalog.
-            for a, c in live.items():
-                r = rows.get(a)
-                if r is None:
-                    r = CatalogCheck(asin=a, unavailable_streak=0)
-                    db.add(r)
-                    rows[a] = r
-                r.slug, r.title = c["slug"], c["title"]
-                if r.removed_from_catalog_at is not None:
-                    # Card is back on the page (manual edit / new publish) — treat as live.
-                    r.removed_from_catalog_at, r.removed_reason = None, None
-                r.deleted_at = None
-            await db.commit()
-
-            targets = [r for r in rows.values() if r.deleted_at is None and (
-                r.asin in live or r.removed_reason == "auto")]
-            # Phase 1 — Creators API for everyone (free).
-            try:
-                api = await cu.fetch_availability([r.asin for r in targets])
-            except Exception as e:
-                logger.error(f"[catalog] Creators API unavailable: {e}")
-                await send_telegram(f"⚠️ בדיקת קטלוג בוטלה: Creators API לא זמין ({e})")
-                return {"error": f"api: {e}"}
-            api_err = sum(v["state"] == "error" for v in api.values())
-            if targets and api_err / len(targets) > 0.5:
-                await send_telegram(f"⚠️ בדיקת קטלוג בוטלה: {api_err}/{len(targets)} שגיאות ב-Creators API")
-                return {"error": "api errors"}
-
-            # Phase 2 — Decodo only where Israel shipping must be (re)checked.
-            week = started.isocalendar()[1]
-            dec_targets = [r for r in targets if cu.needs_decodo(
-                {"asin": r.asin, "unavailable_streak": r.unavailable_streak,
-                 "removed_reason": r.removed_reason}, api[r.asin]["state"], week)]
-            pairs = [(r.asin, f"https://www.amazon.com/dp/{r.asin}") for r in dec_targets]
-            results: dict[str, CheckResult] = {}
-            for i in range(0, len(pairs), 20):
-                chunk = pairs[i:i + 20]
-                try:
-                    for res in await browser_manager.check_many(chunk):
-                        results[res.asin] = res
-                except Exception as e:
-                    logger.warning(f"[catalog] chunk {i // 20} failed: {e}")
-                await asyncio.sleep(5)
-
-            # "Gone from Amazon" deletes immediately — confirm with a second fetch first.
-            nf = [(a, f"https://www.amazon.com/dp/{a}") for a, res in results.items()
-                  if res.status.value.lower() == "not_found"
-                  and api[a]["state"] in ("missing", "inaccessible")]
-            if nf:
-                await asyncio.sleep(10)
-                try:
-                    for res in await browser_manager.check_many(nf):
-                        if res.status.value.lower() != "not_found":
-                            results[res.asin] = res
-                except Exception as e:
-                    logger.warning(f"[catalog] not_found recheck failed: {e}")
-                    for a, _ in nf:
-                        results.pop(a, None)  # unconfirmed — skip this week
-
-            statuses: dict[str, str] = {}
-            for r in targets:
-                res = results.get(r.asin)
-                st = cu.final_status(api[r.asin]["state"],
-                                     res.status.value.lower() if res else None)
-                if st is not None:
-                    statuses[r.asin] = st
-            oos = {a for a, st in statuses.items() if st == "no_ship" and (
-                api[a]["state"] == "oos"
-                or (a in results and cu.is_out_of_stock(results[a].raw_text)))}
-            counts: dict[str, int] = {}
-            for st in statuses.values():
-                counts[st] = counts.get(st, 0) + 1
-            braked = cu.brake_tripped(list(statuses.values()))
-
-            to_remove, to_restore, to_delete, protected, flagged = [], [], [], [], []
-            now = datetime.now(timezone.utc)
-            for r in targets:
-                st = statuses.get(r.asin)
-                if st is None:
-                    continue
-                res = results.get(r.asin)
+            rows = (await db.execute(select(CatalogCheck).where(
+                CatalogCheck.asin.in_(list(by_asin)),
+                CatalogCheck.deleted_at.is_(None)))).scalars().all()
+            for r in rows:
+                res = by_asin[r.asin]
                 state = {
-                    "unavailable_streak": r.unavailable_streak, "slug": r.slug,
+                    "unavailable_streak": r.unavailable_streak or 0, "slug": r.slug,
+                    "first_unavailable_at": r.first_unavailable_at,
                     "removed_from_catalog_at": r.removed_from_catalog_at,
                     "removed_reason": r.removed_reason, "review_price": r.review_price,
                 }
-                d = cu.decide(state, st, cu.price_to_float(res.last_price) if res else None)
-                r.last_status, r.last_checked_at = st, now
+                d = cu.decide(state, res["status"], res.get("price"), now)
+                r.last_status, r.last_checked_at = res["status"], now
                 if braked:
                     continue  # record what we saw, change nothing
                 new = d["row"]
                 r.unavailable_streak = new["unavailable_streak"]
+                r.first_unavailable_at = new.get("first_unavailable_at")
                 if "flag" in new:
                     r.flag = new["flag"]
                     r.last_price = new.get("last_price", r.last_price)
                     r.review_price = new.get("review_price", r.review_price)
-                    if r.flag and r.asin in live:
+                    if r.flag:
                         flagged.append(r)
-                {"remove": to_remove, "restore": to_restore, "delete": to_delete,
+                if res["status"] == "no_ship" and d["action"] == "none":
+                    watch.append(r)
+                {"restore": to_restore, "delete": to_delete,
                  "protected_alert": protected}.get(d["action"], []).append(r)
             await db.commit()
 
-            failures = []
-            if to_remove:
-                try:
-                    removed = await cu.remove_cards(
-                        {r.slug for r in to_remove},
-                        f"catalog: auto-remove {len(to_remove)} unavailable cards")
-                    for r in to_remove:
-                        if r.slug in removed:
-                            r.card_html = removed[r.slug]
-                            r.removed_from_catalog_at, r.removed_reason = now, "auto"
-                except Exception as e:
-                    failures.append(f"remove: {e}")
-                await db.commit()
             if to_restore:
                 try:
                     await cu.restore_cards([r.card_html for r in to_restore if r.card_html],
@@ -2792,38 +2736,34 @@ async def run_weekly_catalog_check() -> dict:
                 except Exception as e:
                     failures.append(f"restore: {e}")
                 await db.commit()
+            deleted = []
             for r in to_delete:
                 try:
                     await cu.delete_review(r.asin, r.slug, db)
                     r.deleted_at = now
                     await db.commit()
+                    deleted.append(r)
                 except Exception as e:
                     await db.rollback()
                     failures.append(f"delete {r.asin}: {e}")
 
-        mins = (datetime.now(timezone.utc) - started).total_seconds() / 60
-        lines = [f"🗂 בדיקת קטלוג שבועית — {len(statuses)}/{len(targets)} הוכרעו ({mins:.0f} דק')",
-                 f"API: {len(api) - api_err} נבדקו בחינם · Decodo: {len(results)}/{len(pairs)} (משלוח לישראל)",
+        names = lambda rs: ", ".join((r.title or r.asin)[:40] for r in rs[:10])
+        lines = [f"🗂 בדיקת קטלוג (סקאנר) — {len(rows)} מוצרים",
                  "סטטוסים: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))]
         if braked:
-            lines.append("🛑 בלם: יותר מ-30% 'לא זמין' — כנראה תקלת פרוקסי. לא בוצעה שום פעולה.")
-        names = lambda rs: ", ".join((r.title or r.asin)[:40] for r in rs[:10])
-        if to_remove:
-            lines.append(f"⬇️ הוסרו מהקטלוג ({len(to_remove)}): {names(to_remove)}")
-        if to_restore:
-            lines.append(f"⬆️ חזרו לקטלוג ({len(to_restore)}): {names(to_restore)}")
-        gone = [r for r in to_delete if r.last_status == "not_found"]
-        expired = [r for r in to_delete if r.last_status != "not_found"]
+            lines.append("🛑 בלם: יותר מ-30% 'לא זמין' — כנראה תקלת מיקום/סקאנר. נרשם בלבד, לא בוצעה שום פעולה.")
+        gone = [r for r in deleted if r.last_status == "not_found"]
+        expired = [r for r in deleted if r.last_status != "not_found"]
         if gone:
             lines.append(f"🗑 נמחקו — לא קיימים יותר באמזון ({len(gone)}): {names(gone)}")
         if expired:
-            lines.append(f"🗑 נמחקו — {cu.DELETE_AT - 1} שבועות בלי משלוח/מלאי ({len(expired)}): {names(expired)}")
-        watch = [r for r in targets if r.deleted_at is None and r.last_status == "no_ship"
-                 and r.asin in statuses and not braked]
+            lines.append(f"🗑 נמחקו — 4 שבועות בלי משלוח/מלאי ({len(expired)}): {names(expired)}")
+        if to_restore:
+            lines.append(f"⬆️ חזרו לקטלוג ({len(to_restore)}): {names(to_restore)}")
         if watch:
             n_oos = sum(r.asin in oos for r in watch)
             lines.append(f"⏳ במעקב — לא נשלח לארץ {len(watch) - n_oos}, אזל מהמלאי {n_oos} "
-                         f"(יימחקו אחרי {cu.DELETE_AT - 1} שבועות בלי שינוי)")
+                         f"(יימחקו אחרי {cu.UNAVAILABLE_DAYS} יום בלי שינוי)")
         if protected:
             lines.append(f"🔒 מוגנות (במדריך) — היו נמחקות, לטיפול ידני: {names(protected)}")
         paid = [r for r in flagged if r.flag == "paid"]
@@ -2836,7 +2776,22 @@ async def run_weekly_catalog_check() -> dict:
             lines.append("❌ " + "; ".join(failures)[:500])
         await send_telegram("\n".join(lines))
         logger.info("[catalog] " + " | ".join(lines))
-        return {"checked": len(statuses), "api": len(api) - api_err, "decodo": len(results),
-                "counts": counts, "braked": braked,
-                "removed": len(to_remove), "restored": len(to_restore),
-                "deleted": len(to_delete), "protected": len(protected), "failures": failures}
+        return {"checked": len(rows), "counts": counts, "braked": braked,
+                "restored": len(to_restore), "deleted": len(deleted),
+                "protected": len(protected), "failures": failures}
+
+
+async def run_weekly_catalog_check() -> dict:
+    """Tuesday watchdog: the scanner does the checking — alert if it hasn't reported lately."""
+    from backend.models import CatalogCheck
+
+    async with AsyncSessionLocal() as db:
+        last = (await db.execute(select(func.max(CatalogCheck.last_checked_at)))).scalar()
+    now = datetime.now(timezone.utc)
+    if last is None or (now - last).days >= CATALOG_STALE_DAYS:
+        age = "אף פעם" if last is None else f"לפני {(now - last).days} ימים"
+        await send_telegram(f"⚠️ בדיקת קטלוג: הסקאנר לא דיווח תוצאות ({age}). "
+                            "להריץ 'בדיקת קטלוג' בסקאנר או לבדוק שהאפשרות מסומנת.")
+        logger.warning(f"[catalog] watchdog: last scanner report {last}")
+        return {"stale": True, "last": str(last)}
+    return {"stale": False, "last": str(last)}

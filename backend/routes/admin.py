@@ -3374,6 +3374,8 @@ async def admin_catalog(
         it.update({
             "last_status": r.last_status if r else None,
             "streak": r.unavailable_streak if r else 0,
+            "unavailable_days": ((datetime.now(timezone.utc) - r.first_unavailable_at).days
+                                 if r and r.first_unavailable_at else None),
             "last_checked_at": _iso(r.last_checked_at) if r else None,
             "removed_at": _iso(r.removed_from_catalog_at) if r else None,
             "flag": r.flag if r else None,
@@ -3452,12 +3454,3 @@ async def admin_catalog_delete(
         r.deleted_at = datetime.now(timezone.utc)
     await db.commit()
     return {"ok": True, **res}
-
-
-@router.post("/catalog/run-check")
-async def admin_catalog_run_check(admin: Annotated[User, Depends(get_current_admin)]):
-    from backend.scheduler import run_weekly_catalog_check, _catalog_check_lock
-    if _catalog_check_lock.locked():
-        return {"started": False, "message": "already running"}
-    asyncio.create_task(run_weekly_catalog_check())
-    return {"started": True}

@@ -393,3 +393,55 @@ async def hub_warnings(
 
     logger.info("hub-warnings: %d warnings → %d/%d admins", len(items), sent, len(admins))
     return {"sent": sent, "warnings": len(items)}
+
+
+# ── Catalog check (www prices.html) — driven by the local scanner ─────────────
+# The scanner fetches the list, checks each ASIN from a residential IP with its
+# own browser, and posts the raw results back. The server applies the rules.
+
+class CatalogResult(BaseModel):
+    asin: str
+    status: str            # scanner ShippingStatus value: FREE/PAID/NO_SHIP/NOT_FOUND/ERROR/UNKNOWN
+    raw_text: str = ""
+    last_price: str = ""
+
+
+class CatalogResultsRequest(BaseModel):
+    results: list[CatalogResult]
+
+
+_CATALOG_STATUS = {"FREE": "free", "PAID": "paid", "NO_SHIP": "no_ship", "NOT_FOUND": "not_found"}
+
+
+@router.get("/catalog-asins", dependencies=[Depends(_require_secret)])
+async def catalog_asins():
+    from backend.scheduler import sync_catalog_rows
+    items = await sync_catalog_rows()
+    return {"items": items, "count": len(items)}
+
+
+@router.post("/catalog-results", dependencies=[Depends(_require_secret)])
+async def catalog_results(body: CatalogResultsRequest):
+    from backend import catalog_utils as cu
+    from backend.scheduler import apply_catalog_results, _catalog_check_lock
+    if _catalog_check_lock.locked():
+        raise HTTPException(status_code=409, detail="A catalog apply is already running.")
+    results, skipped = [], 0
+    for r in body.results:
+        st = _CATALOG_STATUS.get((r.status or "").upper().split(".")[-1])
+        if not st:
+            skipped += 1
+            continue
+        oos = cu.is_out_of_stock(r.raw_text)
+        if oos and st in ("free", "paid"):
+            st = "no_ship"  # out of stock follows the 4-week rule, never resets the clock
+        results.append({
+            "asin": r.asin.strip().upper(),
+            "status": st,
+            "oos": oos,
+            "price": cu.price_to_float(r.last_price),
+        })
+    if results:
+        asyncio.create_task(apply_catalog_results(results))
+    logger.info("[catalog] scanner posted %d results (%d skipped ERROR/UNKNOWN)", len(results), skipped)
+    return {"accepted": len(results), "skipped": skipped}

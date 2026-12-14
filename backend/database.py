@@ -494,6 +494,21 @@ async def create_tables():
                 "ALTER TABLE blog_published_asins ADD COLUMN IF NOT EXISTS title VARCHAR(500)"
             )
         )
+        await conn.execute(
+            __import__("sqlalchemy").text(
+                "ALTER TABLE catalog_checks ADD COLUMN IF NOT EXISTS first_unavailable_at TIMESTAMP WITH TIME ZONE"
+            )
+        )
+        # One-off: wipe catalog state written by the old server-side check (false no_ship,
+        # USD prices). Guarded by a system_settings marker so it runs once.
+        _done = (await conn.execute(__import__("sqlalchemy").text(
+            "SELECT 1 FROM system_settings WHERE key='catalog_reset_v2'"))).first()
+        if not _done:
+            await conn.execute(__import__("sqlalchemy").text(
+                "UPDATE catalog_checks SET unavailable_streak=0, first_unavailable_at=NULL, "
+                "last_status=NULL, last_checked_at=NULL, review_price=NULL, last_price=NULL, flag=NULL"))
+            await conn.execute(__import__("sqlalchemy").text(
+                "INSERT INTO system_settings (key, value) VALUES ('catalog_reset_v2', '1') ON CONFLICT (key) DO NOTHING"))
 
         # One-time seed for price_history: give every existing product a first
         # reference point, otherwise a product whose price does not move for a month

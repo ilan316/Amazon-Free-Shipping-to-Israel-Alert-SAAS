@@ -302,11 +302,12 @@ class PriceHistory(Base):
 
 
 class CatalogCheck(Base):
-    """Weekly availability state of every review card in www prices.html.
+    """Availability state of every review card in www prices.html.
 
-    unavailable_streak counts consecutive weekly checks that came back NOT_FOUND/NO_SHIP.
-    ≥2 → card removed from the catalog (card_html kept so it can be restored);
-    ≥4 → the review itself is deleted (deleted_at set). ERROR/UNKNOWN never move it.
+    Results come from the local Amazon Category Scanner (POST /internal/catalog-results).
+    available → keep; not_found → delete the review at once; no_ship / out of stock →
+    delete once first_unavailable_at is ≥28 days old with no available result since.
+    ERROR/UNKNOWN never move it.
     """
     __tablename__ = "catalog_checks"
 
@@ -323,3 +324,4 @@ class CatalogCheck(Base):
     review_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     last_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     flag: Mapped[str | None] = mapped_column(String(20), nullable=True)  # paid / price_changed
+    first_unavailable_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

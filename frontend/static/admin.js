@@ -2467,7 +2467,7 @@ function renderCatalog() {
           <a href="${link}" target="_blank" rel="noopener" style="font-weight:600;color:inherit;text-decoration:none;">${_catEsc(it.title || it.slug)}</a>${it.protected ? ' <span title="מופיע במדריך — לא יימחק אוטומטית">🔒</span>' : ""}
           <div style="font-size:0.76rem;color:var(--text-muted);display:flex;gap:10px;flex-wrap:wrap;">
             <a href="https://www.amazon.com/dp/${encodeURIComponent(it.asin)}" target="_blank" rel="noopener" dir="ltr" style="color:var(--brand-dark);">${_catEsc(it.asin)} ↗ אמזון</a><span>${tab}</span>
-            <span style="${bad ? "color:#c0392b;font-weight:600;" : ""}">${st}${it.streak ? ` (${it.streak} ברצף)` : ""}</span>
+            <span style="${bad ? "color:#c0392b;font-weight:600;" : ""}">${st}${it.unavailable_days != null ? ` (${it.unavailable_days} ימים)` : ""}</span>
             <span>נבדק: ${checked}</span><span>👁 ${it.views || 0}</span>${flag}${removed}
           </div>
         </div>
@@ -2489,14 +2489,6 @@ async function catalogAction(asin, action) {
     return;
   }
   await loadCatalog();
-}
-
-async function runCatalogCheck() {
-  if (!confirm("להריץ עכשיו בדיקת זמינות לכל מוצרי הקטלוג? (כ-300 בדיקות דרך Decodo, הדוח יגיע לטלגרם)")) return;
-  const res = await apiFetch("/admin/catalog/run-check", { method: "POST" });
-  if (!res || !res.ok) { alert("ההפעלה נכשלה"); return; }
-  const d = await res.json();
-  alert(d.started ? "הבדיקה התחילה. הדוח יישלח לטלגרם בסיום." : "בדיקה כבר רצה כרגע.");
 }
 
 function exportBlogCandidatesCsv() {
