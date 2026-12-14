@@ -410,7 +410,8 @@ class CatalogResultsRequest(BaseModel):
     results: list[CatalogResult]
 
 
-_CATALOG_STATUS = {"FREE": "free", "PAID": "paid", "NO_SHIP": "no_ship", "NOT_FOUND": "not_found"}
+_CATALOG_STATUS = {"FREE": "free", "PAID": "paid", "NO_SHIP": "no_ship", "NOT_FOUND": "not_found",
+                   "ERROR": "error", "UNKNOWN": "error", "NO_TEXT": "error"}
 
 
 @router.get("/catalog-asins", dependencies=[Depends(_require_secret)])
@@ -447,14 +448,8 @@ async def catalog_report(db: AsyncSession = Depends(get_db)):
         delete_on = None
         if r.deleted_at is not None:
             outcome = "deleted"
-        elif st == "not_found" or (st == "no_ship" and r.first_unavailable_at
-                                   and (datetime.now(timezone.utc) - r.first_unavailable_at).days
-                                   >= cu.UNAVAILABLE_DAYS):
+        elif st in cu.UNAVAILABLE:
             outcome = "protected" if cu.is_protected(r.slug) else "pending_delete"
-        elif st == "no_ship":
-            outcome = "watch"
-            if r.first_unavailable_at:
-                delete_on = (r.first_unavailable_at + timedelta(days=cu.UNAVAILABLE_DAYS)).isoformat()
         elif st is None:
             outcome = "unchecked"
         else:
@@ -487,7 +482,7 @@ async def catalog_results(body: CatalogResultsRequest):
             continue
         oos = cu.is_out_of_stock(r.raw_text)
         if oos and st in ("free", "paid"):
-            st = "no_ship"  # out of stock follows the 4-week rule, never resets the clock
+            st = "no_ship"  # out of stock = not free shipping -> deleted like no_ship
         results.append({
             "asin": r.asin.strip().upper(),
             "status": st,
@@ -496,5 +491,5 @@ async def catalog_results(body: CatalogResultsRequest):
         })
     if results:
         asyncio.create_task(apply_catalog_results(results))
-    logger.info("[catalog] scanner posted %d results (%d skipped ERROR/UNKNOWN)", len(results), skipped)
+    logger.info("[catalog] scanner posted %d results (%d skipped, unknown status)", len(results), skipped)
     return {"accepted": len(results), "skipped": skipped}

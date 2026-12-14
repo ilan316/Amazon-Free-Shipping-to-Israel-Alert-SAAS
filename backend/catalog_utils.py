@@ -121,7 +121,7 @@ async def restore_cards(cards_html: list[str], message: str) -> int:
     return len(todo)
 
 
-async def delete_review(asin: str, slug: str | None, db) -> dict:
+async def delete_review(asin: str, slug: str | None, db, remove_card: bool = True) -> dict:
     """Delete a review entirely: HTML file (→404), its catalog card, the published row,
     dismiss the ASIN, drop unsent social-queue rows. Works without a BlogPublishedAsin row.
     Does not commit the DB session — the caller does."""
@@ -136,7 +136,8 @@ async def delete_review(asin: str, slug: str | None, db) -> dict:
     file_deleted = card_removed = False
     if slug:
         file_deleted = await delete_github_file(f"blog/{slug}.html", f"blog: unpublish {slug}")
-        card_removed = bool(await remove_cards({slug}, f"prices: remove card {slug}"))
+        if remove_card:
+            card_removed = bool(await remove_cards({slug}, f"prices: remove card {slug}"))
 
     await db.execute(delete(BlogPublishedAsin).where(BlogPublishedAsin.asin == asin))
     exists = (await db.execute(
@@ -173,9 +174,8 @@ def price_to_float(price: str | None) -> float | None:
 
 
 # ── Decision (results come from the local scanner, home IP) ─────────────────
-UNAVAILABLE = {"not_found", "no_ship"}
-AVAILABLE = {"free", "paid"}
-UNAVAILABLE_DAYS = 28   # no-ship / out of stock this long, confirmed every run -> delete
+UNAVAILABLE = {"not_found", "no_ship", "paid", "error"}  # anything but free -> delete now
+AVAILABLE = {"free"}
 BRAKE_RATIO = 0.30
 PRICE_CHANGE = 0.10
 _OOS_PHRASES = ("currently unavailable", "out of stock", "temporarily out of stock")
@@ -190,32 +190,23 @@ def decide(row: dict, status: str, price: float | None, now) -> dict:
     """Pure function: given a row's current state and this run's result, return the new
     state plus an action: none / delete / restore / protected_alert.
 
-    Rules (user, 14/12/26):
-      ships to Israel (free/paid)   -> clock reset, keep checking
-      no_ship / out of stock        -> keep checking; delete once 28 days have passed since
-                                       the first unavailable result with no available one since
-      not_found (gone from Amazon)  -> delete immediately
+    Rule (user, 14/12/26): the catalog keeps only products with free shipping to Israel.
+      free                                      -> keep (restore if it was auto-removed)
+      anything else (paid / no_ship / out of
+      stock / not_found / error after retry)    -> delete immediately
     """
     new = dict(row)
     action = "none"
     in_catalog = row.get("removed_from_catalog_at") is None
-    protected = is_protected(row.get("slug"))
-    if status == "not_found":
+    if status in UNAVAILABLE:
         new["unavailable_streak"] = row.get("unavailable_streak", 0) + 1
         new["first_unavailable_at"] = row.get("first_unavailable_at") or now
-        action = "protected_alert" if protected else "delete"
-    elif status == "no_ship":
-        new["unavailable_streak"] = row.get("unavailable_streak", 0) + 1
-        first = row.get("first_unavailable_at") or now
-        new["first_unavailable_at"] = first
-        if (now - first).days >= UNAVAILABLE_DAYS:
-            action = "protected_alert" if protected else "delete"
+        action = "protected_alert" if is_protected(row.get("slug")) else "delete"
     elif status in AVAILABLE:
         new["unavailable_streak"] = 0
         new["first_unavailable_at"] = None
         if not in_catalog and row.get("removed_reason") == "auto":
             action = "restore"
-    # error / unknown: untouched
 
     if status in AVAILABLE or status in UNAVAILABLE:
         flag = "paid" if status == "paid" else None
@@ -231,7 +222,7 @@ def decide(row: dict, status: str, price: float | None, now) -> dict:
 
 
 def brake_tripped(statuses: list[str]) -> bool:
-    """True if too many results say 'gone' at once — likely a scanner/location failure."""
+    """True if too many results are non-free at once — likely a scanner/location/block failure."""
     decided = [s for s in statuses if s in UNAVAILABLE or s in AVAILABLE]
     if len(decided) < 10:
         return False

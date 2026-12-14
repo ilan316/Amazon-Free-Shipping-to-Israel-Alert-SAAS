@@ -2677,7 +2677,8 @@ async def sync_catalog_rows() -> list[dict]:
 
 
 async def apply_catalog_results(results: list[dict]) -> dict:
-    """results: [{asin, status: free|paid|no_ship|not_found, oos: bool, price: float|None}]."""
+    """results: [{asin, status: free|paid|no_ship|not_found|error, oos, price}].
+    Anything but free is deleted immediately (cards removed in one commit)."""
     from backend import catalog_utils as cu
     from backend.models import CatalogCheck
 
@@ -2693,7 +2694,7 @@ async def apply_catalog_results(results: list[dict]) -> dict:
             counts[st] = counts.get(st, 0) + 1
         braked = cu.brake_tripped(list(statuses.values()))
         now = datetime.now(timezone.utc)
-        to_restore, to_delete, protected, flagged, watch = [], [], [], [], []
+        to_restore, to_delete, protected, flagged = [], [], [], []
         failures: list[str] = []
 
         async with AsyncSessionLocal() as db:
@@ -2721,8 +2722,6 @@ async def apply_catalog_results(results: list[dict]) -> dict:
                     r.review_price = new.get("review_price", r.review_price)
                     if r.flag:
                         flagged.append(r)
-                if res["status"] == "no_ship" and d["action"] == "none":
-                    watch.append(r)
                 {"restore": to_restore, "delete": to_delete,
                  "protected_alert": protected}.get(d["action"], []).append(r)
             await db.commit()
@@ -2739,31 +2738,34 @@ async def apply_catalog_results(results: list[dict]) -> dict:
             deleted = []
             for r in to_delete:
                 try:
-                    await cu.delete_review(r.asin, r.slug, db)
+                    await cu.delete_review(r.asin, r.slug, db, remove_card=False)
                     r.deleted_at = now
                     await db.commit()
                     deleted.append(r)
                 except Exception as e:
                     await db.rollback()
                     failures.append(f"delete {r.asin}: {e}")
+            slugs = {r.slug for r in deleted if r.slug}
+            if slugs:
+                try:
+                    await cu.remove_cards(slugs, f"catalog: remove {len(slugs)} non-free reviews")
+                except Exception as e:
+                    failures.append(f"remove cards: {e}")
 
         names = lambda rs: ", ".join((r.title or r.asin)[:40] for r in rs[:10])
         lines = [f"🗂 בדיקת קטלוג (סקאנר) — {len(rows)} מוצרים",
                  "סטטוסים: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))]
         if braked:
-            lines.append("🛑 בלם: יותר מ-30% 'לא זמין' — כנראה תקלת מיקום/סקאנר. נרשם בלבד, לא בוצעה שום פעולה.")
-        gone = [r for r in deleted if r.last_status == "not_found"]
-        expired = [r for r in deleted if r.last_status != "not_found"]
-        if gone:
-            lines.append(f"🗑 נמחקו — לא קיימים יותר באמזון ({len(gone)}): {names(gone)}")
-        if expired:
-            lines.append(f"🗑 נמחקו — 4 שבועות בלי משלוח/מלאי ({len(expired)}): {names(expired)}")
+            lines.append("🛑 בלם: יותר מ-30% לא FREE — כנראה תקלת מיקום/חסימה בסקאנר. נרשם בלבד, לא בוצעה שום פעולה.")
+        _why = {"not_found": "לא קיים באמזון", "no_ship": "לא נשלח לישראל/אזל",
+                "paid": "משלוח בתשלום", "error": "שגיאה"}
+        by_why: dict[str, list] = {}
+        for r in deleted:
+            by_why.setdefault(r.last_status, []).append(r)
+        for st, rs in by_why.items():
+            lines.append(f"🗑 נמחקו — {_why.get(st, st)} ({len(rs)}): {names(rs)}")
         if to_restore:
             lines.append(f"⬆️ חזרו לקטלוג ({len(to_restore)}): {names(to_restore)}")
-        if watch:
-            n_oos = sum(r.asin in oos for r in watch)
-            lines.append(f"⏳ במעקב — לא נשלח לארץ {len(watch) - n_oos}, אזל מהמלאי {n_oos} "
-                         f"(יימחקו אחרי {cu.UNAVAILABLE_DAYS} יום בלי שינוי)")
         if protected:
             lines.append(f"🔒 מוגנות (במדריך) — היו נמחקות, לטיפול ידני: {names(protected)}")
         paid = [r for r in flagged if r.flag == "paid"]
