@@ -16,15 +16,6 @@ logger = logging.getLogger(__name__)
 
 PRICES_PATH = "prices.html"
 
-# Reviews linked from the "what to buy" guide — never auto-deleted (the guide links would 404).
-PROTECTED_SLUG_PREFIXES = (
-    "acer-aspire-14-ai-copilot-pc",
-    "dji-osmo-action-4-essential-combo",
-    "new-balance-990v6",
-    "kingrinder-k6",
-    "govee-tv-backlight-3-lite",
-)
-
 _CARD_RE = re.compile(
     r"\n[ ]{6}<!--[^\n]*-->\n[ ]{6}<div class=\"price-card\">"
     r"(?:(?!<div class=\"price-card\">).)*?"
@@ -37,10 +28,6 @@ _VERDICT_RE = re.compile(r'data-verdict="([a-z]*)"')
 _MARKET_RE = re.compile(r'data-market="([a-z]*)"')
 _TITLE_RE = re.compile(r'<h3 class="price-card-title">(.*?)</h3>', re.DOTALL)
 _GRID_OPEN = '<div class="prices-grid">'
-
-
-def is_protected(slug: str | None) -> bool:
-    return bool(slug) and slug.startswith(PROTECTED_SLUG_PREFIXES)
 
 
 def parse_catalog(html: str) -> list[dict]:
@@ -188,7 +175,7 @@ def is_out_of_stock(raw_text: str | None) -> bool:
 
 def decide(row: dict, status: str, price: float | None, now) -> dict:
     """Pure function: given a row's current state and this run's result, return the new
-    state plus an action: none / delete / restore / protected_alert.
+    state plus an action: none / delete / restore.
 
     Rule (user, 14/12/26): the catalog keeps only products with free shipping to Israel.
       free                                      -> keep (restore if it was auto-removed)
@@ -201,7 +188,7 @@ def decide(row: dict, status: str, price: float | None, now) -> dict:
     if status in UNAVAILABLE:
         new["unavailable_streak"] = row.get("unavailable_streak", 0) + 1
         new["first_unavailable_at"] = row.get("first_unavailable_at") or now
-        action = "protected_alert" if is_protected(row.get("slug")) else "delete"
+        action = "delete"
     elif status in AVAILABLE:
         new["unavailable_streak"] = 0
         new["first_unavailable_at"] = None

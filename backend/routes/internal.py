@@ -449,7 +449,7 @@ async def catalog_report(db: AsyncSession = Depends(get_db)):
         if r.deleted_at is not None:
             outcome = "deleted"
         elif st in cu.UNAVAILABLE:
-            outcome = "protected" if cu.is_protected(r.slug) else "pending_delete"
+            outcome = "pending_delete"
         elif st is None:
             outcome = "unchecked"
         else:

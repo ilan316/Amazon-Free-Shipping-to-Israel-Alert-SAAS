@@ -3381,7 +3381,6 @@ async def admin_catalog(
             "flag": r.flag if r else None,
             "review_price": r.review_price if r else None,
             "last_price": r.last_price if r else None,
-            "protected": cu.is_protected(it["slug"]),
         })
     try:
         views = await get_product_view_counts([it["asin"] for it in items])

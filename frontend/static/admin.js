@@ -2464,7 +2464,7 @@ function renderCatalog() {
     return `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border:1px solid ${bad ? "#e6a5a0" : "var(--border)"};border-radius:8px;margin-bottom:6px;background:var(--surface);">
         <div style="min-width:0;flex:1;">
-          <a href="${link}" target="_blank" rel="noopener" style="font-weight:600;color:inherit;text-decoration:none;">${_catEsc(it.title || it.slug)}</a>${it.protected ? ' <span title="מופיע במדריך — לא יימחק אוטומטית">🔒</span>' : ""}
+          <a href="${link}" target="_blank" rel="noopener" style="font-weight:600;color:inherit;text-decoration:none;">${_catEsc(it.title || it.slug)}</a>
           <div style="font-size:0.76rem;color:var(--text-muted);display:flex;gap:10px;flex-wrap:wrap;">
             <a href="https://www.amazon.com/dp/${encodeURIComponent(it.asin)}" target="_blank" rel="noopener" dir="ltr" style="color:var(--brand-dark);">${_catEsc(it.asin)} ↗ אמזון</a><span>${tab}</span>
             <span style="${bad ? "color:#c0392b;font-weight:600;" : ""}">${st}${it.unavailable_days != null ? ` (${it.unavailable_days} ימים)` : ""}</span>

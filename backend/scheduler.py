@@ -2693,7 +2693,7 @@ async def apply_catalog_results(results: list[dict]) -> dict:
             counts[st] = counts.get(st, 0) + 1
         braked = cu.brake_tripped(list(statuses.values()))
         now = datetime.now(timezone.utc)
-        to_restore, to_delete, protected, flagged = [], [], [], []
+        to_restore, to_delete, flagged = [], [], []
         failures: list[str] = []
 
         async with AsyncSessionLocal() as db:
@@ -2721,8 +2721,7 @@ async def apply_catalog_results(results: list[dict]) -> dict:
                     r.review_price = new.get("review_price", r.review_price)
                     if r.flag:
                         flagged.append(r)
-                {"restore": to_restore, "delete": to_delete,
-                 "protected_alert": protected}.get(d["action"], []).append(r)
+                {"restore": to_restore, "delete": to_delete}.get(d["action"], []).append(r)
             await db.commit()
 
             if to_restore:
@@ -2765,8 +2764,6 @@ async def apply_catalog_results(results: list[dict]) -> dict:
             lines.append(f"🗑 נמחקו — {_why.get(st, st)} ({len(rs)}): {names(rs)}")
         if to_restore:
             lines.append(f"⬆️ חזרו לקטלוג ({len(to_restore)}): {names(to_restore)}")
-        if protected:
-            lines.append(f"🔒 מוגנות (במדריך) — היו נמחקות, לטיפול ידני: {names(protected)}")
         paid = [r for r in flagged if r.flag == "paid"]
         changed = [r for r in flagged if r.flag == "price_changed"]
         if paid:
@@ -2778,5 +2775,4 @@ async def apply_catalog_results(results: list[dict]) -> dict:
         await send_telegram("\n".join(lines))
         logger.info("[catalog] " + " | ".join(lines))
         return {"checked": len(rows), "counts": counts, "braked": braked,
-                "restored": len(to_restore), "deleted": len(deleted),
-                "protected": len(protected), "failures": failures}
+                "restored": len(to_restore), "deleted": len(deleted), "failures": failures}
