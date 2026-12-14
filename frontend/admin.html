@@ -824,6 +824,7 @@
             style="width:80px; padding:5px 8px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font-size:0.82rem;">
           <button class="btn-sm" onclick="applyBlogPriceFilter()" style="background:#fff;color:var(--brand);border:1px solid var(--brand);padding:5px 14px;border-radius:6px;cursor:pointer;font-weight:600;font-size:0.82rem;">סנן</button>
         </div>
+        <div id="blog-origin-tabs" style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px;"></div>
         <div id="blog-category-filters" style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px;"></div>
         <div id="blog-candidates-status" style="font-size:0.85rem; color:var(--text-muted); margin-bottom:12px;"></div>
         <div id="blog-candidates-list"></div>
@@ -865,7 +866,7 @@
   </div>
 
   <script src="/static/app.js?v=14"></script>
-  <script src="/static/admin.js?v=78"></script>
+  <script src="/static/admin.js?v=79"></script>
   <script>
     requireAuth();
     loadAdminData();

@@ -2523,6 +2523,8 @@ async def get_blog_candidates(
             "url": p.url or f"https://www.amazon.com/dp/{p.asin}",
             "has_draft": draft_info is not None,
             "slug": draft_info["slug"] if draft_info else None,
+            # categories = category scan, models = model check, user = tracked by a user
+            "origin": {"scanner": "categories", "scanner_models": "models"}.get(p.source, "user"),
         })
 
     # Variant warning: flag candidates whose product line already has a post

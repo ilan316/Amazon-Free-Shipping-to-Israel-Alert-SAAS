@@ -1971,6 +1971,32 @@ const BLOG_CATEGORY_LABELS = {
 
 let blogAllCandidates = [];
 let blogActiveCategory = null;
+let blogActiveOrigin = "categories";   // categories | models | user — run kinds stay separate
+const BLOG_ORIGIN_LABELS = { categories: "🗂️ סריקת קטגוריות", models: "🔎 בדיקת דגמים", user: "👤 מעקב משתמשים" };
+
+function blogOriginFiltered() {
+  return blogAllCandidates.filter(c => (c.origin || "user") === blogActiveOrigin);
+}
+
+function buildBlogOriginTabs() {
+  const wrap = document.getElementById("blog-origin-tabs");
+  if (!wrap) return;
+  const counts = {};
+  blogAllCandidates.forEach(c => { const o = c.origin || "user"; counts[o] = (counts[o] || 0) + 1; });
+  wrap.innerHTML = Object.keys(BLOG_ORIGIN_LABELS)
+    .filter(o => o !== "user" || counts.user)
+    .map(o => {
+      const active = o === blogActiveOrigin;
+      return `<button onclick="applyBlogOrigin('${o}')" style="background:${active ? "var(--brand)" : "var(--surface)"};color:${active ? "#111" : "inherit"};border:1px solid ${active ? "var(--brand)" : "var(--border)"};padding:8px 16px;border-radius:8px;cursor:pointer;font-size:0.88rem;font-weight:${active ? 700 : 500};">${BLOG_ORIGIN_LABELS[o]} (${counts[o] || 0})</button>`;
+    }).join("");
+}
+
+function applyBlogOrigin(origin) {
+  blogActiveOrigin = origin;
+  blogActiveCategory = null;
+  buildBlogOriginTabs();
+  applyBlogFilters();
+}
 let blogMinPrice = 0;
 let blogMaxPrice = null;
 
@@ -1987,14 +2013,14 @@ function blogPriceFiltered(candidates) {
 
 // Candidates matching the currently active filters (price range + category).
 function blogCurrentFiltered() {
-  const priceFiltered = blogPriceFiltered(blogAllCandidates);
+  const priceFiltered = blogPriceFiltered(blogOriginFiltered());
   return blogActiveCategory
     ? priceFiltered.filter(c => blogCategoryFor(c) === blogActiveCategory)
     : priceFiltered;
 }
 
 function applyBlogFilters() {
-  const priceFiltered = blogPriceFiltered(blogAllCandidates);
+  const priceFiltered = blogPriceFiltered(blogOriginFiltered());
   buildBlogCategoryFilters(priceFiltered);
   renderBlogCandidatesList(
     blogActiveCategory ? priceFiltered.filter(c => blogCategoryFor(c) === blogActiveCategory) : priceFiltered
@@ -2063,6 +2089,7 @@ async function loadBlogCandidates() {
   const data = await res.json();
   blogAllCandidates = data.candidates || [];
   blogActiveCategory = null;
+  buildBlogOriginTabs();
 
   statusEl.textContent = `${blogAllCandidates.length} מועמדים נמצאו (${data.published_count} פורסמו כבר)`;
   applyBlogFilters();
