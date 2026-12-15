@@ -392,8 +392,8 @@ async def hub_warnings(
         else ""
     )
     html = f"""<div dir="rtl" style="font-family:Arial,sans-serif;max-width:560px;margin:auto;padding:24px;background:#fffaf1;border-radius:12px;">
-      <h2 style="color:#e47911;">⚠️ סקירות שלא סווגו לקטגוריה</h2>
-      <p style="color:#555;">הפוסטים הבאים שויכו ל"שונות" ב-prices.html. להוסיף אימוג'י ל-<code>tools/category-map.json</code> או כלל ל-<code>keywords</code>:</p>
+      <h2 style="color:#e47911;">⚠️ אזהרות מבניית הקישורים באתר</h2>
+      <p style="color:#555;">אזהרות חדשות מ-<code>tools/build-internal-links.js</code>. סקירה ש"לא סווגה" = להוסיף אימוג'י ל-<code>tools/category-map.json</code> או כלל ל-<code>keywords</code>:</p>
       <ul style="padding-inline-start:20px;color:#111;">{rows}</ul>
       {run_link}
     </div>"""
@@ -405,7 +405,7 @@ async def hub_warnings(
 
     sent = 0
     for admin in admins:
-        if send_simple_email(admin.email, f"⚠️ {len(items)} סקירות ללא קטגוריה", html):
+        if send_simple_email(admin.email, f"⚠️ {len(items)} אזהרות מבניית הקישורים", html):
             sent += 1
 
     logger.info("hub-warnings: %d warnings → %d/%d admins", len(items), sent, len(admins))

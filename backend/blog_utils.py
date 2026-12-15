@@ -670,10 +670,10 @@ def build_post_html(product: dict, content: dict, israel_price: float | None, am
             <div class="blog-index-card__footer"><span class="blog-index-card__read">קריאה: ~5 דקות ←</span></div>
           </div>
         </a>
-        <a class="blog-index-card" href="mishloach-hinam-amazon-israel.html">
+        <a class="blog-index-card" href="eich-ladaat-mishloach-hinam-amazon-israel.html">
           <div class="blog-card-body" style="padding:20px;">
             <div class="blog-index-card__cat">📦 מדריך</div>
-            <h3 class="blog-index-card__title">משלוח חינם מאמזון לישראל: המדריך המלא</h3>
+            <h3 class="blog-index-card__title">אמזון משלוח חינם לישראל: איך לבדוק לפני שקונים</h3>
             <div class="blog-index-card__footer"><span class="blog-index-card__read">קריאה: ~4 דקות ←</span></div>
           </div>
         </a>
