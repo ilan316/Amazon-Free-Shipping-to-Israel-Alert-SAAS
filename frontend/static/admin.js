@@ -2150,7 +2150,7 @@ function renderBlogCandidatesList(candidates) {
               </button>
               <div style="display:flex;gap:8px;align-items:center;">
                 <label style="display:flex;align-items:center;gap:4px;font-size:0.76rem;color:var(--text-muted);cursor:pointer;white-space:nowrap;">
-                  <input type="checkbox" class="blog-publish-select" data-asin="${c.asin}" data-slug="${c.slug}" onchange="updatePublishBar()" style="cursor:pointer;" />
+                  <input type="checkbox" class="blog-publish-select" data-asin="${c.asin}" data-slug="${c.slug}" ${blogPublishSel.has(c.asin) ? "checked" : ""} onchange="togglePublishSelect(this)" style="cursor:pointer;" />
                   לפרסום מרוכז
                 </label>
                 <span style="color:var(--border);font-size:0.76rem;">|</span>
@@ -2173,6 +2173,7 @@ function renderBlogCandidatesList(candidates) {
   }).join("");
 
   updateBatchBar();
+  updatePublishBar();
 }
 
 // Warning that this candidate looks like a variant of a product line that
@@ -3001,7 +3002,7 @@ function markCardAsDrafted(asin, data) {
       🚀 פרסם
     </button>
     <label style="display:flex;align-items:center;gap:4px;font-size:0.76rem;color:var(--text-muted);cursor:pointer;white-space:nowrap;">
-      <input type="checkbox" class="blog-publish-select" data-asin="${asin}" data-slug="${data.slug}" onchange="updatePublishBar()" style="cursor:pointer;" />
+      <input type="checkbox" class="blog-publish-select" data-asin="${asin}" data-slug="${data.slug}" onchange="togglePublishSelect(this)" style="cursor:pointer;" />
       לפרסום מרוכז
     </label>
     <label style="display:flex;align-items:center;gap:5px;font-size:0.78rem;color:var(--text-muted);cursor:pointer;white-space:nowrap;">
@@ -3292,6 +3293,7 @@ async function doPublishBlogDraft(asin, slug, btn, scheduledAt) {
 }
 
 function markCardAsPublished(asin, url) {
+  blogPublishSel.delete(asin);
   const row = document.querySelector(`[data-asin="${asin}"]`);
   if (!row) return;
   const actionsEl = row.querySelector(".blog-card-actions");
@@ -3307,9 +3309,26 @@ function markCardAsPublished(asin, url) {
 
 // ── Batch publish: all selected drafts go out in ONE www commit ───────────────
 // One commit = one Vercel deploy (Hobby plan: 100/day), however many posts.
+// Selection lives in memory (asin -> slug), not in the DOM, so it survives
+// switching origin tabs / categories / filters and one commit can carry drafts
+// picked from all of them.
+const blogPublishSel = new Map();
+
+function togglePublishSelect(cb) {
+  if (cb.checked) blogPublishSel.set(cb.dataset.asin, cb.dataset.slug);
+  else blogPublishSel.delete(cb.dataset.asin);
+  updatePublishBar();
+}
+
 function selectedPublishDrafts() {
-  return Array.from(document.querySelectorAll(".blog-publish-select:checked"))
-    .map(cb => ({ asin: cb.dataset.asin, slug: cb.dataset.slug }));
+  // Drop picks whose draft is gone (published elsewhere / list reloaded without it).
+  if (blogAllCandidates.length) {
+    const drafts = new Set(blogAllCandidates.filter(c => c.has_draft).map(c => c.asin));
+    for (const asin of blogPublishSel.keys()) {
+      if (!drafts.has(asin) && !document.querySelector(`.blog-publish-select[data-asin="${asin}"]`)) blogPublishSel.delete(asin);
+    }
+  }
+  return Array.from(blogPublishSel, ([asin, slug]) => ({ asin, slug }));
 }
 
 function updatePublishBar() {
@@ -3326,7 +3345,7 @@ function updatePublishBar() {
   if (!selected.length) { bar.style.display = "none"; bar.innerHTML = ""; return; }
   bar.style.display = "flex";
   bar.innerHTML = `
-    <span style="font-weight:700;font-size:0.88rem;">${selected.length} דראפטים לפרסום</span>
+    <span style="font-weight:700;font-size:0.88rem;">${selected.length} דראפטים לפרסום${hiddenNote(selected)}</span>
     <button id="blog-publish-batch-btn" onclick="publishSelectedDrafts(this)"
       style="background:#167d46;color:#fff;border:none;padding:7px 16px;border-radius:7px;cursor:pointer;font-weight:700;font-size:0.85rem;">
       🚀 פרסם נבחרים (${selected.length})
@@ -3338,7 +3357,14 @@ function updatePublishBar() {
     </button>`;
 }
 
+// "(2 בלשוניות אחרות)" — picks not on screen still go out with the batch.
+function hiddenNote(selected) {
+  const hidden = selected.filter(i => !document.querySelector(`.blog-publish-select[data-asin="${i.asin}"]`)).length;
+  return hidden ? ` <span style="font-weight:500;color:var(--text-muted);">(${hidden} בלשוניות אחרות)</span>` : "";
+}
+
 function clearPublishSelection() {
+  blogPublishSel.clear();
   document.querySelectorAll(".blog-publish-select:checked").forEach(cb => { cb.checked = false; });
   updatePublishBar();
 }
