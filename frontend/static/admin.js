@@ -2474,7 +2474,7 @@ function renderCatalog() {
   const live = catalogItems.filter(i => i.in_catalog).length;
   const unavailable = catalogItems.filter(i => i.last_status === "no_ship" || i.last_status === "not_found").length;
   document.getElementById("catalog-summary").textContent =
-    `${live} בקטלוג · ${catalogItems.length - live} הוסרו · ${unavailable} לא זמינים בבדיקה האחרונה · מוצגים ${rows.length}`;
+    `${live} בעמוד הסקירות · ${catalogItems.length - live} הוסרו · ${unavailable} לא זמינים בבדיקה האחרונה · מוצגים ${rows.length}`;
   if (!rows.length) { listEl.innerHTML = '<div style="color:var(--text-muted); padding:10px 0;">אין תוצאות.</div>'; return; }
   listEl.innerHTML = rows.map(it => {
     const link = `https://www.amzfreeil.com/blog/${encodeURIComponent(it.slug)}.html`;
@@ -2486,10 +2486,10 @@ function renderCatalog() {
     if (it.flag === "paid") flag = '<span style="color:#b26a00;">💸 משלוח בתשלום</span>';
     if (it.flag === "price_changed") flag = `<span style="color:#b26a00;">📈 מחיר: ₪${_catEsc(it.review_price)} → ₪${_catEsc(it.last_price)}</span>`;
     const removed = !it.in_catalog
-      ? `<span style="color:#c0392b;">הוסר מהקטלוג (${it.removed_reason === "auto" ? "אוטומטי" : "ידני"})</span>` : "";
+      ? `<span style="color:#c0392b;">הוסר מעמוד הסקירות (${it.removed_reason === "auto" ? "אוטומטי" : "ידני"})</span>` : "";
     const btn = (label, fn, danger) =>
       `<button onclick="${fn}" style="background:#fff;color:${danger ? "#c0392b" : "var(--brand)"};border:1px solid ${danger ? "#c0392b" : "var(--brand)"};padding:4px 10px;border-radius:6px;cursor:pointer;font-size:0.75rem;font-weight:600;white-space:nowrap;">${label}</button>`;
-    const actions = (it.in_catalog ? "" : btn("החזר לקטלוג", `catalogAction('${it.asin}','restore')`))
+    const actions = (it.in_catalog ? "" : btn("החזר לעמוד הסקירות", `catalogAction('${it.asin}','restore')`))
       + btn("מחק סקירה", `catalogAction('${it.asin}','delete')`, true);
     return `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border:1px solid ${bad ? "#e6a5a0" : "var(--border)"};border-radius:8px;margin-bottom:6px;background:var(--surface);">
@@ -2510,7 +2510,7 @@ async function catalogAction(asin, action) {
   const it = (catalogItems || []).find(i => i.asin === asin);
   const name = it ? (it.title || it.slug) : asin;
   if (action === "delete" && !confirm(`למחוק לצמיתות את "${name}"?\nהסקירה והמוצר יימחקו מהאתר ומכל מקום (גם ממעקב משתמשים), והסקאנר לא יעלה אותו שוב.`)) return;
-  if (action === "remove" && !confirm(`להסיר את "${name}" מהקטלוג? הסקירה עצמה נשארת.`)) return;
+  if (action === "remove" && !confirm(`להסיר את "${name}" מעמוד הסקירות? הסקירה עצמה נשארת.`)) return;
   const res = await apiFetch(`/admin/catalog/${encodeURIComponent(asin)}/${action}`, { method: "POST" });
   if (!res || !res.ok) {
     let msg = "הפעולה נכשלה";
