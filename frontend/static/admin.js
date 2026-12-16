@@ -2509,7 +2509,7 @@ function renderCatalog() {
 async function catalogAction(asin, action) {
   const it = (catalogItems || []).find(i => i.asin === asin);
   const name = it ? (it.title || it.slug) : asin;
-  if (action === "delete" && !confirm(`למחוק לגמרי את הסקירה "${name}"?\nהסקירה תוסר גם מעמוד הסקירות (prices.html), הדף יחזיר 404 והמוצר לא ייכנס שוב לבלוג.`)) return;
+  if (action === "delete" && !confirm(`למחוק לצמיתות את "${name}"?\nהסקירה והמוצר יימחקו מהאתר ומכל מקום (גם ממעקב משתמשים), והסקאנר לא יעלה אותו שוב.`)) return;
   if (action === "remove" && !confirm(`להסיר את "${name}" מהקטלוג? הסקירה עצמה נשארת.`)) return;
   const res = await apiFetch(`/admin/catalog/${encodeURIComponent(asin)}/${action}`, { method: "POST" });
   if (!res || !res.ok) {

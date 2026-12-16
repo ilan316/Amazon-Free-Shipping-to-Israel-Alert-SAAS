@@ -3510,5 +3510,14 @@ async def admin_catalog_delete(
     res = await cu.delete_review(asin, slug, db)
     if r is not None:
         r.deleted_at = datetime.now(timezone.utc)
+    # Admin "delete review" = the product is gone everywhere, permanently (user, 16/12/26):
+    # drop its Product rows and block the ASIN so scanner syncs never re-add it.
+    await db.execute(
+        pg_insert(DeletedAsin)
+        .values(asin=asin, deleted_at=datetime.now(timezone.utc))
+        .on_conflict_do_nothing(index_elements=["asin"])
+    )
+    removed = (await db.execute(delete(Product).where(Product.asin == asin))).rowcount or 0
     await db.commit()
-    return {"ok": True, **res}
+    logger.info("Catalog delete %s: review deleted, %d product rows deleted, ASIN blocked", asin, removed)
+    return {"ok": True, "products_deleted": removed, **res}
