@@ -2149,8 +2149,10 @@ function renderBlogCandidatesList(candidates) {
                 🚀 פרסם
               </button>
               <div style="display:flex;gap:8px;align-items:center;">
-                <a href="https://www.amzfreeil.com/blog/${c.slug}.html" target="_blank" rel="noopener"
-                  style="font-size:0.76rem;color:var(--text-muted);">preview ←</a>
+                <label style="display:flex;align-items:center;gap:4px;font-size:0.76rem;color:var(--text-muted);cursor:pointer;white-space:nowrap;">
+                  <input type="checkbox" class="blog-publish-select" data-asin="${c.asin}" data-slug="${c.slug}" onchange="updatePublishBar()" style="cursor:pointer;" />
+                  לפרסום מרוכז
+                </label>
                 <span style="color:var(--border);font-size:0.76rem;">|</span>
                 <button onclick="openDraftModal('${c.asin}','${nameEsc}','${c.image_url || ''}')"
                   style="background:none;border:none;padding:0;font-size:0.76rem;color:var(--brand-deep,#ff6a00);cursor:pointer;text-decoration:underline;">
@@ -2386,7 +2388,7 @@ function pollBatch(batchId) {
         if (item.status === "failed") {
           el.innerHTML = `<span style="color:var(--error,#c00);" title="${(item.error || "").replace(/"/g, "&quot;")}">❌ נכשל</span>`;
         } else if (item.status === "done") {
-          el.innerHTML = `${BATCH_STATUS_LABEL.done} <a href="${item.preview_url}" target="_blank" rel="noopener" style="font-size:0.76rem;">preview ←</a>`;
+          el.innerHTML = BATCH_STATUS_LABEL.done;
         } else {
           el.innerHTML = BATCH_STATUS_LABEL[item.status] || "";
         }
@@ -2981,11 +2983,7 @@ function draftSuccessHTML(asin, data, note = "") {
           style="background:#167d46;color:#fff;border:none;padding:7px 18px;border-radius:7px;cursor:pointer;font-weight:700;font-size:0.85rem;">
           🚀 פרסם עכשיו
         </button>
-        <a href="${data.preview_url}" target="_blank" rel="noopener" style="font-size:0.82rem;color:var(--text-muted);">preview ←</a>
       </div>
-      ${data.github_url ? `<p style="margin:0;font-size:0.78rem;">
-        <a href="${data.github_url}" target="_blank" rel="noopener" style="color:var(--brand-deep,#ff6a00);">GitHub ←</a>
-      </p>` : ""}
     </div>`;
 }
 
@@ -3002,8 +3000,10 @@ function markCardAsDrafted(asin, data) {
       style="background:#167d46;color:#fff;border:none;padding:6px 14px;border-radius:6px;cursor:pointer;font-weight:600;font-size:0.82rem;white-space:nowrap;">
       🚀 פרסם
     </button>
-    <a href="${data.preview_url}" target="_blank" rel="noopener"
-      style="font-size:0.76rem;color:var(--text-muted);text-align:center;">preview ←</a>
+    <label style="display:flex;align-items:center;gap:4px;font-size:0.76rem;color:var(--text-muted);cursor:pointer;white-space:nowrap;">
+      <input type="checkbox" class="blog-publish-select" data-asin="${asin}" data-slug="${data.slug}" onchange="updatePublishBar()" style="cursor:pointer;" />
+      לפרסום מרוכז
+    </label>
     <label style="display:flex;align-items:center;gap:5px;font-size:0.78rem;color:var(--text-muted);cursor:pointer;white-space:nowrap;">
       <input type="checkbox" class="blog-dismiss-cb" onchange="setBlogDismissed('${asin}', this.checked, this.closest('[data-asin]'))" style="cursor:pointer;" />
       בטל מועמדות
@@ -3116,8 +3116,7 @@ async function handleDraftFailure(asin, statusEl, btn, res, startedAt, showManua
       statusEl.innerHTML = `
         <div style="background:rgba(255,153,0,.08);border:1px solid rgba(255,153,0,.35);border-radius:8px;padding:12px 14px;">
           <p style="margin:0 0 6px;font-weight:700;color:#a86400;">⚠️ ${errMsg}</p>
-          <p style="margin:0 0 8px;font-size:0.82rem;">קיים דראפט קודם למוצר הזה — בדוק אותו לפני שאתה מייצר מחדש:</p>
-          <a href="${found.preview_url}" target="_blank" rel="noopener" style="font-size:0.82rem;color:var(--brand-deep,#ff6a00);">preview ←</a>
+          <p style="margin:0;font-size:0.82rem;">קיים דראפט קודם למוצר הזה (${found.title || found.slug}) — אפשר לפרסם אותו או לייצר מחדש.</p>
         </div>`;
       resetDraftBtn(btn, "✍️ צור מחדש");
       return;
@@ -3282,23 +3281,96 @@ async function doPublishBlogDraft(asin, slug, btn, scheduledAt) {
       alert(`⚠️ ${data.social_warnings.join("\n⚠️ ")}`);
     }
     closeDraftModal();
-    const row = document.querySelector(`[data-asin="${asin}"]`);
-    if (row) {
-      const actionsEl = row.querySelector(".blog-card-actions");
-      if (actionsEl) {
-        actionsEl.innerHTML = `
-          <span style="color:#167d46;font-weight:700;font-size:0.82rem;">✅ פורסם</span>
-          <a href="${data.url}" target="_blank" rel="noopener"
-            style="font-size:0.76rem;color:var(--text-muted);">פתח פוסט ←</a>`;
-      }
-      row.style.opacity = "0.45";
-    }
+    markCardAsPublished(asin, data.url);
   } else {
     let errMsg = "שגיאה בפרסום.";
     try { const d = await res.json(); errMsg = d.detail || errMsg; } catch (_) {}
     alert(`❌ ${errMsg}`);
     btn.disabled = false;
     btn.textContent = origText;
+  }
+}
+
+function markCardAsPublished(asin, url) {
+  const row = document.querySelector(`[data-asin="${asin}"]`);
+  if (!row) return;
+  const actionsEl = row.querySelector(".blog-card-actions");
+  if (actionsEl) {
+    actionsEl.innerHTML = `
+      <span style="color:#167d46;font-weight:700;font-size:0.82rem;">✅ פורסם</span>
+      <a href="${url}" target="_blank" rel="noopener"
+        style="font-size:0.76rem;color:var(--text-muted);">פתח פוסט ←</a>`;
+  }
+  row.style.opacity = "0.45";
+  updatePublishBar();
+}
+
+// ── Batch publish: all selected drafts go out in ONE www commit ───────────────
+// One commit = one Vercel deploy (Hobby plan: 100/day), however many posts.
+function selectedPublishDrafts() {
+  return Array.from(document.querySelectorAll(".blog-publish-select:checked"))
+    .map(cb => ({ asin: cb.dataset.asin, slug: cb.dataset.slug }));
+}
+
+function updatePublishBar() {
+  const listEl = document.getElementById("blog-candidates-list");
+  if (!listEl) return;
+  let bar = document.getElementById("blog-publish-bar");
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "blog-publish-bar";
+    bar.style.cssText = "display:none;align-items:center;gap:12px;padding:10px 14px;margin-bottom:10px;border-radius:8px;background:rgba(22,125,70,.08);border:1px solid rgba(22,125,70,.35);position:sticky;top:0;z-index:5;";
+    listEl.parentNode.insertBefore(bar, listEl);
+  }
+  const selected = selectedPublishDrafts();
+  if (!selected.length) { bar.style.display = "none"; bar.innerHTML = ""; return; }
+  bar.style.display = "flex";
+  bar.innerHTML = `
+    <span style="font-weight:700;font-size:0.88rem;">${selected.length} דראפטים לפרסום</span>
+    <button id="blog-publish-batch-btn" onclick="publishSelectedDrafts(this)"
+      style="background:#167d46;color:#fff;border:none;padding:7px 16px;border-radius:7px;cursor:pointer;font-weight:700;font-size:0.85rem;">
+      🚀 פרסם נבחרים (${selected.length})
+    </button>
+    <span style="font-size:0.76rem;color:var(--text-muted);">קומיט אחד · שידור לרשתות בתזמון אוטומטי</span>
+    <button onclick="clearPublishSelection()"
+      style="background:none;border:none;color:var(--text-muted);font-size:0.8rem;cursor:pointer;text-decoration:underline;">
+      נקה בחירה
+    </button>`;
+}
+
+function clearPublishSelection() {
+  document.querySelectorAll(".blog-publish-select:checked").forEach(cb => { cb.checked = false; });
+  updatePublishBar();
+}
+
+async function publishSelectedDrafts(btn) {
+  const items = selectedPublishDrafts();
+  if (!items.length || btn.disabled) return;
+  if (!confirm(`לפרסם ${items.length} פוסטים בקומיט אחד?`)) return;
+  btn.disabled = true;
+  btn.textContent = `⏳ מפרסם ${items.length}...`;
+
+  const res = await apiFetch("/admin/blog-publish/batch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ items }),
+  });
+
+  if (res && res.ok) {
+    const data = await res.json();
+    const warnings = [];
+    for (const r of data.results) {
+      markCardAsPublished(r.asin, r.url);
+      (r.social_warnings || []).forEach(w => warnings.push(`${r.asin}: ${w}`));
+    }
+    alert(`✅ פורסמו ${data.published} פוסטים בקומיט אחד.` + (warnings.length ? `\n\n⚠️ ${warnings.join("\n⚠️ ")}` : ""));
+    updatePublishBar();
+  } else {
+    let errMsg = "שגיאה בפרסום — שום פוסט לא פורסם.";
+    try { const d = await res.json(); errMsg = d.detail || errMsg; } catch (_) {}
+    alert(`❌ ${errMsg}`);
+    btn.disabled = false;
+    btn.textContent = `🚀 פרסם נבחרים (${items.length})`;
   }
 }
 

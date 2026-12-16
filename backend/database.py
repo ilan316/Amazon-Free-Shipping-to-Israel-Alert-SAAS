@@ -59,6 +59,12 @@ async def create_tables():
                 "CREATE TABLE IF NOT EXISTS system_settings (key VARCHAR(100) PRIMARY KEY, value TEXT NOT NULL DEFAULT '')"
             )
         )
+        # Draft HTML is stored in the DB until publish (no GitHub commit per draft)
+        await conn.execute(
+            __import__("sqlalchemy").text(
+                "ALTER TABLE blog_drafts ADD COLUMN IF NOT EXISTS html TEXT"
+            )
+        )
         # Track when a published blog post was broadcast to each social network (NULL = not sent / not tracked)
         await conn.execute(
             __import__("sqlalchemy").text(

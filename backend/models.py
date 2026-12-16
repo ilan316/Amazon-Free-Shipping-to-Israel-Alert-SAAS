@@ -237,6 +237,9 @@ class BlogDraft(Base):
     image_url: Mapped[str] = mapped_column(String(512), nullable=True)
     min_order_49: Mapped[bool] = mapped_column(default=False, nullable=False)
     voltage_warning: Mapped[bool] = mapped_column(default=False, nullable=False)
+    # Full post HTML (noindex). Drafts live here until publish — not on GitHub —
+    # so a draft costs no Vercel deploy. NULL = legacy draft already on GitHub.
+    html: Mapped[str] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
 
 

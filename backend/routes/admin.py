@@ -38,7 +38,7 @@ async def _all(stmt):
         return (await s.execute(stmt)).all()
 from sqlalchemy import cast, Date
 from backend.models import User, Product, UserProduct, NotificationLog, SystemSetting, EmailClick, EmailTemplate, EmailOpen, EmailSendLog, EmailSendRecipient, BlogPublishedAsin, BlogDismissedAsin, BlogDraft, BlogDraftJob, CategoryTranslation
-from backend.blog_utils import fetch_amazon_product, generate_with_claude, build_post_html, commit_to_github, publish_draft, add_to_prices_page, get_github_file, delete_github_file, remove_from_prices_page
+from backend.blog_utils import fetch_amazon_product, generate_with_claude, build_post_html, commit_to_github, publish_draft, add_to_prices_page, strip_noindex, build_price_card, insert_price_cards, commit_files_to_github, get_github_file, delete_github_file, remove_from_prices_page
 from backend.scheduler import queue_blog_social_post
 from backend.checker import extract_free_shipping_threshold
 from backend.auth import get_current_admin, hash_password, verify_password, SECRET_KEY, ALGORITHM
@@ -2919,14 +2919,11 @@ async def get_blog_draft(
     )).scalar_one_or_none()
     if not row:
         return {"exists": False}
-    repo = os.getenv("GITHUB_REPO", "")
     return {
         "exists": True,
         "slug": row.slug,
         "title": row.title or "",
         "created_at": row.created_at.isoformat() if row.created_at else None,
-        "github_url": f"https://github.com/{repo}/blob/main/blog/{row.slug}.html",
-        "preview_url": f"https://www.amzfreeil.com/blog/{row.slug}.html",
     }
 
 
@@ -3025,32 +3022,22 @@ async def _run_blog_draft(body: GenerateBlogDraftRequest, db: AsyncSession) -> d
 
     slug = content["slug"]
 
-    # Already-published post: strip the noindex meta build_post_html adds *before*
-    # the commit, so a single write keeps the post indexed. (Committing then
-    # calling publish_draft did two writes to the same file and raced GitHub's
-    # eventual consistency → 409 Conflict.)
-    commit_message = f"blog: draft {content.get('title_short', slug)}"
+    # Already-published post: update the live file in place (one commit, noindex
+    # stripped first). Unpublished drafts are NOT committed — their HTML lives in
+    # blog_drafts.html until publish, so a draft costs no Vercel deploy.
     if pub_row:
-        html = html.replace(
-            '<meta name="robots" content="noindex,nofollow" />\n', ""
-        ).replace(
-            '<meta name="robots" content="noindex,nofollow" />', ""
-        )
-        commit_message = f"blog: update {content.get('title_short', slug)}"
+        try:
+            await commit_to_github(
+                path=f"blog/{slug}.html",
+                content=strip_noindex(html),
+                message=f"blog: update {content.get('title_short', slug)}",
+            )
+        except Exception as e:
+            logger.error("blog-draft GitHub commit error for %s: %s", asin, e, exc_info=True)
+            raise HTTPException(502, f"GitHub commit error: {e}")
 
-    try:
-        await commit_to_github(
-            path=f"blog/{slug}.html",
-            content=html,
-            message=commit_message,
-        )
-    except Exception as e:
-        logger.error("blog-draft GitHub commit error for %s: %s", asin, e, exc_info=True)
-        raise HTTPException(502, f"GitHub commit error: {e}")
-
-    # Already-published post: refresh the stored title and return without creating
-    # a new draft row (no re-publish side effects like social queue).
-    if pub_row:
+        # Refresh the stored title and return without creating a new draft row
+        # (no re-publish side effects like social queue).
         pub_row.title = content.get("title_short") or content.get("title_he", "")
         await db.commit()
         repo = os.getenv("GITHUB_REPO", "")
@@ -3072,6 +3059,7 @@ async def _run_blog_draft(body: GenerateBlogDraftRequest, db: AsyncSession) -> d
         draft_row.image_url = product.get("image", "")
         draft_row.min_order_49 = body.min_order_49
         draft_row.voltage_warning = body.voltage_warning
+        draft_row.html = html
     else:
         db.add(BlogDraft(
             asin=asin,
@@ -3083,15 +3071,13 @@ async def _run_blog_draft(body: GenerateBlogDraftRequest, db: AsyncSession) -> d
             image_url=product.get("image", ""),
             min_order_49=body.min_order_49,
             voltage_warning=body.voltage_warning,
+            html=html,
         ))
     await db.commit()
 
-    repo = os.getenv("GITHUB_REPO", "")
     return {
         "slug": slug,
         "title": content.get("title_he", ""),
-        "github_url": f"https://github.com/{repo}/blob/main/blog/{slug}.html",
-        "preview_url": f"https://www.amzfreeil.com/blog/{slug}.html",
     }
 
 
@@ -3225,7 +3211,6 @@ async def get_blog_draft_batch(
     if stale:
         await db.commit()
 
-    repo = os.getenv("GITHUB_REPO", "")
     return {
         "batch_id": batch_id,
         "done": all(j.status in ("done", "failed") for j in jobs),
@@ -3235,8 +3220,6 @@ async def get_blog_draft_batch(
             "error": j.error,
             "slug": j.slug,
             "title": j.title,
-            "github_url": f"https://github.com/{repo}/blob/main/blog/{j.slug}.html" if j.slug else None,
-            "preview_url": f"https://www.amzfreeil.com/blog/{j.slug}.html" if j.slug else None,
         } for j in jobs],
     }
 
@@ -3249,77 +3232,135 @@ class PublishBlogDraftRequest(BaseModel):
     scheduled_at: str | None = None
 
 
+async def _publish_blog_drafts(items: list[PublishBlogDraftRequest], db: AsyncSession) -> list[dict]:
+    """Publish one or more drafts in a SINGLE www commit (posts + prices.html).
+
+    One commit = one Vercel deploy, however many posts — the Hobby plan allows
+    100 deploys/day and the old per-file flow burned ~3 per post. DB side effects
+    (social queue, published row, draft delete) run only after the commit lands.
+    """
+    from backend.scheduler import parse_manual_blog_social_time
+
+    # Dedup by ASIN (double clicks published the same post twice on 16/12).
+    seen: set[str] = set()
+    uniq: list[PublishBlogDraftRequest] = []
+    for it in items:
+        a = it.asin.strip().upper()
+        if a not in seen:
+            seen.add(a)
+            it.asin = a
+            uniq.append(it)
+
+    # Validate everything before touching GitHub, so a bad time can't leave a
+    # post published with no queue entry.
+    prepared = []
+    for it in uniq:
+        manual_at = None
+        if it.scheduled_at:
+            try:
+                manual_at = parse_manual_blog_social_time(it.scheduled_at)
+            except ValueError as e:
+                raise HTTPException(400, f"{it.asin}: {e}")
+        draft_row = (await db.execute(select(BlogDraft).where(BlogDraft.asin == it.asin))).scalar_one_or_none()
+        slug = draft_row.slug if draft_row else it.slug
+        prepared.append((it, draft_row, slug, manual_at))
+
+    files: dict[str, str] = {}
+    cards: list[tuple[str, str]] = []
+    for it, draft_row, slug, _ in prepared:
+        html = draft_row.html if draft_row else None
+        if not html:
+            # Legacy draft committed to GitHub before drafts moved to the DB.
+            try:
+                html, _sha = await get_github_file(f"blog/{slug}.html")
+            except Exception as e:
+                raise HTTPException(502, f"{it.asin}: draft HTML not found ({e})")
+        files[f"blog/{slug}.html"] = strip_noindex(html)
+        if draft_row and draft_row.amazon_price:
+            cards.append((slug, build_price_card(
+                asin=it.asin,
+                slug=slug,
+                title_short=draft_row.title_short or draft_row.title,
+                israel_price=draft_row.israel_price,
+                amazon_price=draft_row.amazon_price,
+                image_url=draft_row.image_url or "",
+            )))
+
+    if cards:
+        try:
+            prices_html, _sha = await get_github_file("prices.html")
+            files["prices.html"] = insert_price_cards(prices_html, cards)
+        except Exception as e:
+            raise HTTPException(502, f"prices.html update error: {e}")
+
+    slugs = [slug for _, _, slug, _ in prepared]
+    message = (f"blog: publish {slugs[0]}" if len(slugs) == 1
+               else f"blog: publish {len(slugs)} posts ({', '.join(slugs)})")
+    try:
+        await commit_files_to_github(files, message)
+    except Exception as e:
+        logger.error("blog-publish GitHub commit error: %s", e, exc_info=True)
+        raise HTTPException(502, f"GitHub publish error: {e}")
+
+    results = []
+    for it, draft_row, slug, manual_at in prepared:
+        scheduled_at = None
+        social_warnings: list[str] = []
+        title = (draft_row.title_short or draft_row.title) if draft_row else None
+        if draft_row:
+            try:
+                scheduled_at, social_warnings = await queue_blog_social_post(
+                    it.asin, slug, title, draft_row.image_url, draft_row.amazon_price,
+                    draft_row.israel_price, manual_at=manual_at,
+                )
+            except Exception as e:
+                logger.warning(f"blog-publish queue error for {it.asin}: {e}")
+
+        pub_row = (await db.execute(
+            select(BlogPublishedAsin).where(BlogPublishedAsin.asin == it.asin)
+        )).scalar_one_or_none()
+        if pub_row:
+            pub_row.slug = slug
+            pub_row.title = title
+        else:
+            db.add(BlogPublishedAsin(asin=it.asin, slug=slug, title=title))
+        await db.execute(delete(BlogDraft).where(BlogDraft.asin == it.asin))
+        results.append({
+            "asin": it.asin,
+            "slug": slug,
+            "url": f"https://www.amzfreeil.com/blog/{slug}.html",
+            "social_scheduled_at": scheduled_at.isoformat() if scheduled_at else None,
+            "social_warnings": social_warnings,
+        })
+    await db.commit()
+    return results
+
+
 @router.post("/blog-publish")
 async def publish_blog_draft(
     body: PublishBlogDraftRequest,
     admin: Annotated[User, Depends(get_current_admin)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    asin = body.asin
-    slug = body.slug
+    return (await _publish_blog_drafts([body], db))[0]
 
-    draft_row = (await db.execute(select(BlogDraft).where(BlogDraft.asin == asin))).scalar_one_or_none()
 
-    # Validate the manual time before touching GitHub, so a bad time can't leave
-    # a post published with no queue entry.
-    manual_at = None
-    if body.scheduled_at:
-        from backend.scheduler import parse_manual_blog_social_time
-        try:
-            manual_at = parse_manual_blog_social_time(body.scheduled_at)
-        except ValueError as e:
-            raise HTTPException(400, str(e))
+class PublishBlogBatchRequest(BaseModel):
+    items: list[PublishBlogDraftRequest]
 
-    try:
-        await publish_draft(slug)
-    except Exception as e:
-        raise HTTPException(502, f"GitHub publish error: {e}")
 
-    if draft_row and draft_row.amazon_price:
-        try:
-            await add_to_prices_page(
-                asin=asin,
-                slug=slug,
-                title_short=draft_row.title_short or draft_row.title,
-                israel_price=draft_row.israel_price,
-                amazon_price=draft_row.amazon_price,
-                image_url=draft_row.image_url or "",
-            )
-        except Exception as e:
-            raise HTTPException(502, f"prices.html update error: {e}")
-
-    scheduled_at = None
-    social_warnings: list[str] = []
-    if draft_row:
-        title = draft_row.title_short or draft_row.title
-        try:
-            scheduled_at, social_warnings = await queue_blog_social_post(
-                asin, slug, title, draft_row.image_url, draft_row.amazon_price,
-                draft_row.israel_price, manual_at=manual_at,
-            )
-        except Exception as e:
-            logger.warning(f"blog-publish queue error: {e}")
-
-    existing_pub = await db.execute(select(BlogPublishedAsin).where(BlogPublishedAsin.asin == asin))
-    pub_row = existing_pub.scalar_one_or_none()
-    pub_title = (draft_row.title_short or draft_row.title) if draft_row else None
-    if pub_row:
-        pub_row.slug = slug
-        pub_row.title = pub_title
-    else:
-        db.add(BlogPublishedAsin(asin=asin, slug=slug, title=pub_title))
-
-    await db.execute(delete(BlogDraft).where(BlogDraft.asin == asin))
-    await db.commit()
-
-    repo = os.getenv("GITHUB_REPO", "")
-    return {
-        "slug": slug,
-        "url": f"https://www.amzfreeil.com/blog/{slug}.html",
-        "github_url": f"https://github.com/{repo}/blob/main/blog/{slug}.html",
-        "social_scheduled_at": scheduled_at.isoformat() if scheduled_at else None,
-        "social_warnings": social_warnings,
-    }
+@router.post("/blog-publish/batch")
+async def publish_blog_drafts_batch(
+    body: PublishBlogBatchRequest,
+    admin: Annotated[User, Depends(get_current_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    if not body.items:
+        raise HTTPException(400, "no items")
+    if len(body.items) > 50:
+        raise HTTPException(400, "max 50 posts per batch")
+    results = await _publish_blog_drafts(body.items, db)
+    return {"published": len(results), "results": results}
 
 
 class RescueDraftRequest(BaseModel):

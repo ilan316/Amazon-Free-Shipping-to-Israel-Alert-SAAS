@@ -720,57 +720,27 @@ def build_post_html(product: dict, content: dict, israel_price: float | None, am
 </html>"""
 
 
+_NOINDEX_META = '<meta name="robots" content="noindex,nofollow" />'
+
+
+def strip_noindex(html: str) -> str:
+    return html.replace(_NOINDEX_META + "\n", "").replace(_NOINDEX_META, "")
+
+
 async def publish_draft(slug: str) -> dict:
-    token = os.getenv("GITHUB_TOKEN")
-    repo = os.getenv("GITHUB_REPO")
     path = f"blog/{slug}.html"
-    url = f"https://api.github.com/repos/{repo}/contents/{path}"
-
-    headers = {
-        "Authorization": f"token {token}",
-        "Accept": "application/vnd.github.v3+json",
-    }
-
-    async with httpx.AsyncClient(timeout=30) as client:
-        r = await client.get(url, headers=headers)
-        r.raise_for_status()
-        data = r.json()
-        sha = data["sha"]
-        current = base64.b64decode(data["content"]).decode("utf-8")
-
-    updated = current.replace(
-        '<meta name="robots" content="noindex,nofollow" />\n', ""
-    ).replace(
-        '<meta name="robots" content="noindex,nofollow" />', ""
-    )
-
-    return await commit_to_github(path, updated, f"blog: publish {slug}", sha=sha)
+    current, sha = await get_github_file(path)
+    return await commit_to_github(path, strip_noindex(current), f"blog: publish {slug}", sha=sha)
 
 
-async def add_to_prices_page(
+def build_price_card(
     asin: str,
     slug: str,
     title_short: str,
     israel_price: float | None,
     amazon_price: float,
     image_url: str,
-) -> dict:
-    token = os.getenv("GITHUB_TOKEN")
-    repo = os.getenv("GITHUB_REPO")
-    path = "prices.html"
-    url = f"https://api.github.com/repos/{repo}/contents/{path}"
-    headers = {
-        "Authorization": f"token {token}",
-        "Accept": "application/vnd.github.v3+json",
-    }
-
-    async with httpx.AsyncClient(timeout=30) as client:
-        r = await client.get(url, headers=headers)
-        r.raise_for_status()
-        data = r.json()
-        sha = data["sha"]
-        current = base64.b64decode(data["content"]).decode("utf-8")
-
+) -> str:
     # Tracking ID נפרד ל-prices.html (פילוח בדוח Associates); fallback לתג הראשי
     partner_tag = os.getenv("PRICES_AFFILIATE_TAG") or os.getenv("AMAZON_AFFILIATE_TAG") or os.getenv("AMAZON_PARTNER_TAG", "amzfreeil-20")
     today_display = date.today().strftime("%d/%m/%Y")
@@ -816,21 +786,84 @@ async def add_to_prices_page(
       </div>
 """
 
-    marker = '<div class="prices-grid">\n'
-    if marker not in current:
+    return card
+
+
+_PRICES_MARKER = '<div class="prices-grid">\n'
+
+
+def insert_price_cards(current: str, cards: list[tuple[str, str]]) -> str:
+    """Insert (slug, card_html) pairs at the top of the prices grid, in the given
+    order (first = top). Any existing card for the same slug is replaced."""
+    if _PRICES_MARKER not in current:
         raise ValueError("prices.html: insertion marker not found")
+    for slug, _ in cards:
+        current, dropped = strip_price_cards(current, slug)
+        if dropped:
+            logger.info("prices: replacing %d existing card(s) for slug %s", dropped, slug)
+    block = "".join(card for _, card in cards)
+    return current.replace(_PRICES_MARKER, _PRICES_MARKER + block, 1)
 
-    # A card for this slug may already exist — either this ASIN is being
-    # refreshed, or a *different* ASIN was given the same slug by Claude and
-    # overwrote its review file. Either way a second card would point at the
-    # same review, so drop the old one and let the fresh card replace it.
-    current, dropped = strip_price_cards(current, slug)
-    if dropped:
-        logger.info("prices: replacing %d existing card(s) for slug %s (asin %s)", dropped, slug, asin)
 
-    # Insert newest card at the top of the grid (newest → oldest)
-    updated = current.replace(marker, marker + card, 1)
+async def add_to_prices_page(
+    asin: str,
+    slug: str,
+    title_short: str,
+    israel_price: float | None,
+    amazon_price: float,
+    image_url: str,
+) -> dict:
+    path = "prices.html"
+    current, sha = await get_github_file(path)
+    card = build_price_card(asin, slug, title_short, israel_price, amazon_price, image_url)
+    updated = insert_price_cards(current, [(slug, card)])
     return await commit_to_github(path, updated, f"prices: add {title_short}", sha=sha)
+
+
+async def commit_files_to_github(files: dict[str, str], message: str) -> str:
+    """Commit several files in ONE commit via the Git Data API (one Vercel deploy
+    instead of one per file). Returns the new commit sha. Retries once if the
+    branch moved under us (e.g. the internal-links Action pushed meanwhile)."""
+    token = os.getenv("GITHUB_TOKEN")
+    repo = os.getenv("GITHUB_REPO")
+    branch = os.getenv("GITHUB_BRANCH", "main")
+    api = f"https://api.github.com/repos/{repo}/git"
+    headers = {
+        "Authorization": f"token {token}",
+        "Accept": "application/vnd.github.v3+json",
+    }
+    async with httpx.AsyncClient(timeout=60) as client:
+        blobs = []
+        for path, content in files.items():
+            r = await client.post(f"{api}/blobs", headers=headers,
+                                  json={"content": content, "encoding": "utf-8"})
+            r.raise_for_status()
+            blobs.append({"path": path, "mode": "100644", "type": "blob", "sha": r.json()["sha"]})
+
+        for attempt in range(2):
+            r = await client.get(f"{api}/ref/heads/{branch}", headers=headers)
+            r.raise_for_status()
+            head_sha = r.json()["object"]["sha"]
+            r = await client.get(f"{api}/commits/{head_sha}", headers=headers)
+            r.raise_for_status()
+            base_tree = r.json()["tree"]["sha"]
+
+            r = await client.post(f"{api}/trees", headers=headers,
+                                  json={"base_tree": base_tree, "tree": blobs})
+            r.raise_for_status()
+            r = await client.post(f"{api}/commits", headers=headers,
+                                  json={"message": message, "tree": r.json()["sha"], "parents": [head_sha]})
+            r.raise_for_status()
+            commit_sha = r.json()["sha"]
+
+            r = await client.patch(f"{api}/refs/heads/{branch}", headers=headers,
+                                   json={"sha": commit_sha, "force": False})
+            if r.status_code == 422 and attempt == 0:
+                logger.warning("commit_files_to_github: branch moved, retrying")
+                continue
+            r.raise_for_status()
+            return commit_sha
+    raise RuntimeError("commit_files_to_github: unreachable")
 
 
 async def get_github_file(path: str) -> tuple[str, str]:
