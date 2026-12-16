@@ -2678,7 +2678,8 @@ async def sync_catalog_rows() -> list[dict]:
 
 async def apply_catalog_results(results: list[dict]) -> dict:
     """results: [{asin, status: free|paid|no_ship|not_found|error, oos, price}].
-    Anything but free is deleted immediately (cards removed in one commit)."""
+    Check only (user, 16/12/26): records FREE / not-FREE per review for admin › בלוג › סקירות.
+    Nothing is deleted or removed here — deletion is manual only ("מחק סקירה" in admin)."""
     from backend import catalog_utils as cu
     from backend.models import CatalogCheck
 
@@ -2688,14 +2689,12 @@ async def apply_catalog_results(results: list[dict]) -> dict:
     async with _catalog_check_lock:
         by_asin = {r["asin"]: r for r in results}
         statuses = {a: r["status"] for a, r in by_asin.items()}
-        oos = {a for a, r in by_asin.items() if r["status"] == "no_ship" and r.get("oos")}
         counts: dict[str, int] = {}
         for st in statuses.values():
             counts[st] = counts.get(st, 0) + 1
         braked = cu.brake_tripped(list(statuses.values()))
         now = datetime.now(timezone.utc)
-        to_restore, to_delete, flagged = [], [], []
-        failures: list[str] = []
+        flagged, free_rows, not_free = [], [], []
 
         async with AsyncSessionLocal() as db:
             rows = (await db.execute(select(CatalogCheck).where(
@@ -2711,8 +2710,6 @@ async def apply_catalog_results(results: list[dict]) -> dict:
                 }
                 d = cu.decide(state, res["status"], res.get("price"), now)
                 r.last_status, r.last_checked_at = res["status"], now
-                if braked:
-                    continue  # record what we saw, change nothing
                 new = d["row"]
                 r.unavailable_streak = new["unavailable_streak"]
                 r.first_unavailable_at = new.get("first_unavailable_at")
@@ -2722,58 +2719,27 @@ async def apply_catalog_results(results: list[dict]) -> dict:
                     r.review_price = new.get("review_price", r.review_price)
                     if r.flag:
                         flagged.append(r)
-                {"restore": to_restore, "delete": to_delete}.get(d["action"], []).append(r)
+                (free_rows if res["status"] == "free" else not_free).append(r)
             await db.commit()
 
-            if to_restore:
-                try:
-                    await cu.restore_cards([r.card_html for r in to_restore if r.card_html],
-                                           f"catalog: restore {len(to_restore)} cards back in stock")
-                    for r in to_restore:
-                        r.removed_from_catalog_at, r.removed_reason = None, None
-                except Exception as e:
-                    failures.append(f"restore: {e}")
-                await db.commit()
-            deleted = []
-            for r in to_delete:
-                try:
-                    await cu.delete_review(r.asin, r.slug, db, remove_card=False)
-                    r.deleted_at = now
-                    await db.commit()
-                    deleted.append(r)
-                except Exception as e:
-                    await db.rollback()
-                    failures.append(f"delete {r.asin}: {e}")
-            slugs = {r.slug for r in deleted if r.slug}
-            if slugs:
-                try:
-                    await cu.remove_cards(slugs, f"catalog: remove {len(slugs)} non-free reviews")
-                except Exception as e:
-                    failures.append(f"remove cards: {e}")
-
         names = lambda rs: ", ".join((r.title or r.asin)[:40] for r in rs[:10])
-        lines = [f"🗂 בדיקת קטלוג (סקאנר) — {len(rows)} מוצרים",
-                 "סטטוסים: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))]
-        if braked:
-            lines.append("🛑 בלם: יותר מ-30% לא FREE — כנראה תקלת מיקום/חסימה בסקאנר. נרשם בלבד, לא בוצעה שום פעולה.")
+        lines = [f"🗂 בדיקת סקירות (סקאנר) — {len(rows)} מוצרים",
+                 f"✅ FREE: {len(free_rows)}"]
         _why = {"not_found": "לא קיים באמזון", "no_ship": "לא נשלח לישראל/אזל",
                 "paid": "משלוח בתשלום", "error": "שגיאה"}
         by_why: dict[str, list] = {}
-        for r in deleted:
+        for r in not_free:
             by_why.setdefault(r.last_status, []).append(r)
-        for st, rs in by_why.items():
-            lines.append(f"🗑 נמחקו — {_why.get(st, st)} ({len(rs)}): {names(rs)}")
-        if to_restore:
-            lines.append(f"⬆️ חזרו לקטלוג ({len(to_restore)}): {names(to_restore)}")
-        paid = [r for r in flagged if r.flag == "paid"]
+        if not_free:
+            lines.append(f"❌ לא FREE ({len(not_free)}) — למחיקה ידנית באדמין › בלוג › סקירות:")
+            for st, rs in by_why.items():
+                lines.append(f"   • {_why.get(st, st)} ({len(rs)}): {names(rs)}")
+        if braked:
+            lines.append("⚠️ יותר מ-30% לא FREE — חשד לבעיה בסקאנר (מיקום/חסימה). נרשם בלבד.")
         changed = [r for r in flagged if r.flag == "price_changed"]
-        if paid:
-            lines.append(f"💸 משלוח בתשלום ({len(paid)}) — ראה אדמין › קטלוג")
         if changed:
-            lines.append(f"📈 מחיר השתנה >10% ({len(changed)}) — ראה אדמין › קטלוג")
-        if failures:
-            lines.append("❌ " + "; ".join(failures)[:500])
+            lines.append(f"📈 מחיר השתנה >10% ({len(changed)}) — ראה אדמין › סקירות")
         await send_telegram("\n".join(lines))
         logger.info("[catalog] " + " | ".join(lines))
         return {"checked": len(rows), "counts": counts, "braked": braked,
-                "restored": len(to_restore), "deleted": len(deleted), "failures": failures}
+                "restored": 0, "deleted": 0, "failures": []}

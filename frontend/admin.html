@@ -851,10 +851,10 @@
             style="flex:1;min-width:180px;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:0.85rem;">
           <select id="catalog-filter" onchange="renderCatalog()" style="padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:0.85rem;">
             <option value="all">הכל</option>
-            <option value="unavailable">לא זמין</option>
-            <option value="paid">משלוח בתשלום</option>
+            <option value="free">FREE</option>
+            <option value="not_free">לא FREE</option>
             <option value="price_changed">מחיר השתנה</option>
-            <option value="removed">הוסר מעמוד הסקירות</option>
+            <option value="unchecked">לא נבדק</option>
           </select>
           <button class="btn-sm" onclick="loadCatalog()" style="background:#fff;color:var(--brand);border:1px solid var(--brand);padding:6px 14px;border-radius:6px;cursor:pointer;font-weight:600;font-size:0.8rem;">רענן</button>
         </div>
@@ -866,7 +866,7 @@
   </div>
 
   <script src="/static/app.js?v=14"></script>
-  <script src="/static/admin.js?v=82"></script>
+  <script src="/static/admin.js?v=83"></script>
   <script>
     requireAuth();
     loadAdminData();

@@ -453,7 +453,8 @@ async def catalog_asins():
 
 @router.get("/catalog-report", dependencies=[Depends(_require_secret)])
 async def catalog_report(db: AsyncSession = Depends(get_db)):
-    """Per-product outcome of the catalog check, for the scanner's CSV report.
+    """Per-product outcome of the reviews check (check only), for the scanner's CSV report.
+    outcome: ok (FREE) / not_free / unchecked / deleted (manual admin delete).
 
     applying=True while apply_catalog_results still runs — the scanner waits for False.
     Rows: every live review + reviews deleted in the latest run.
@@ -479,7 +480,7 @@ async def catalog_report(db: AsyncSession = Depends(get_db)):
         if r.deleted_at is not None:
             outcome = "deleted"
         elif st in cu.UNAVAILABLE:
-            outcome = "pending_delete"
+            outcome = "not_free"
         elif st is None:
             outcome = "unchecked"
         else:

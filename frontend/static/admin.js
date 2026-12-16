@@ -2439,9 +2439,9 @@ function switchBlogSubTab(name) {
   if (name === "catalog" && !catalogItems) loadCatalog();
 }
 
-// ── Catalog (prices.html) — weekly availability check + manual removal ──
+// ── Reviews (prices.html) — FREE / not-FREE from the local scanner check; deletion is manual only ──
 let catalogItems = null;
-const CATALOG_STATUS_LABEL = { free: "משלוח חינם", paid: "משלוח בתשלום", no_ship: "לא נשלח לישראל", not_found: "לא קיים", in_stock: "במלאי (משלוח לא נבדק השבוע)", unknown: "לא ידוע", error: "שגיאה" };
+const CATALOG_STATUS_LABEL = { free: "משלוח חינם", paid: "משלוח בתשלום", no_ship: "לא נשלח לישראל", not_found: "לא קיים", in_stock: "במלאי (משלוח לא נבדק)", unknown: "לא ידוע", error: "שגיאה" };
 
 function _catEsc(v) {
   return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -2458,6 +2458,11 @@ async function loadCatalog() {
   renderCatalog();
 }
 
+function _catFree(it) {
+  if (!it.last_status) return null;  // never checked
+  return it.last_status === "free";
+}
+
 function renderCatalog() {
   const listEl = document.getElementById("catalog-list");
   if (!listEl || !catalogItems) return;
@@ -2465,43 +2470,45 @@ function renderCatalog() {
   const f = document.getElementById("catalog-filter").value;
   const rows = catalogItems.filter(it => {
     if (q && !(String(it.title || "").toLowerCase().includes(q) || String(it.asin).toLowerCase().includes(q))) return false;
-    if (f === "unavailable") return it.last_status === "no_ship" || it.last_status === "not_found";
-    if (f === "paid") return it.flag === "paid";
+    const fr = _catFree(it);
+    if (f === "free") return fr === true;
+    if (f === "not_free") return fr === false;
     if (f === "price_changed") return it.flag === "price_changed";
-    if (f === "removed") return !it.in_catalog;
+    if (f === "unchecked") return fr === null;
     return true;
   });
-  const live = catalogItems.filter(i => i.in_catalog).length;
-  const unavailable = catalogItems.filter(i => i.last_status === "no_ship" || i.last_status === "not_found").length;
+  const nFree = catalogItems.filter(i => _catFree(i) === true).length;
+  const nNot = catalogItems.filter(i => _catFree(i) === false).length;
+  const lastTs = catalogItems.map(i => i.last_checked_at).filter(Boolean).sort().pop();
+  const last = lastTs ? new Date(lastTs).toLocaleDateString("he-IL", { day: "2-digit", month: "2-digit" }) : "—";
   document.getElementById("catalog-summary").textContent =
-    `${live} בעמוד הסקירות · ${catalogItems.length - live} הוסרו · ${unavailable} לא זמינים בבדיקה האחרונה · מוצגים ${rows.length}`;
+    `${catalogItems.length} סקירות · ${nFree} FREE · ${nNot} לא FREE · בדיקה אחרונה ${last} · מוצגים ${rows.length}`;
   if (!rows.length) { listEl.innerHTML = '<div style="color:var(--text-muted); padding:10px 0;">אין תוצאות.</div>'; return; }
   listEl.innerHTML = rows.map(it => {
     const link = `https://www.amzfreeil.com/blog/${encodeURIComponent(it.slug)}.html`;
     const checked = it.last_checked_at ? new Date(it.last_checked_at).toLocaleDateString("he-IL") : "טרם נבדק";
-    const st = it.last_status ? (CATALOG_STATUS_LABEL[it.last_status] || it.last_status) : "–";
-    const bad = it.last_status === "no_ship" || it.last_status === "not_found";
+    const fr = _catFree(it);
+    const badge = fr === true
+      ? '<span style="background:#e6f4ea;color:#1e7e34;padding:1px 8px;border-radius:10px;font-weight:700;">FREE</span>'
+      : fr === false
+        ? '<span style="background:#fdecea;color:#c0392b;padding:1px 8px;border-radius:10px;font-weight:700;">לא FREE</span>'
+        : '<span style="background:#f1f1f1;color:#666;padding:1px 8px;border-radius:10px;font-weight:700;">לא נבדק</span>';
+    const why = fr === false ? `<span style="color:#c0392b;">${CATALOG_STATUS_LABEL[it.last_status] || it.last_status}</span>` : "";
     const tab = it.market === "il" ? "מול ישראל" : "לא בארץ";
     let flag = "";
-    if (it.flag === "paid") flag = '<span style="color:#b26a00;">💸 משלוח בתשלום</span>';
     if (it.flag === "price_changed") flag = `<span style="color:#b26a00;">📈 מחיר: ₪${_catEsc(it.review_price)} → ₪${_catEsc(it.last_price)}</span>`;
-    const removed = !it.in_catalog
-      ? `<span style="color:#c0392b;">הוסר מעמוד הסקירות (${it.removed_reason === "auto" ? "אוטומטי" : "ידני"})</span>` : "";
-    const btn = (label, fn, danger) =>
-      `<button onclick="${fn}" style="background:#fff;color:${danger ? "#c0392b" : "var(--brand)"};border:1px solid ${danger ? "#c0392b" : "var(--brand)"};padding:4px 10px;border-radius:6px;cursor:pointer;font-size:0.75rem;font-weight:600;white-space:nowrap;">${label}</button>`;
-    const actions = (it.in_catalog ? "" : btn("החזר לעמוד הסקירות", `catalogAction('${it.asin}','restore')`))
-      + btn("מחק סקירה", `catalogAction('${it.asin}','delete')`, true);
+    const del = `<button onclick="catalogAction('${it.asin}','delete')" style="background:#fff;color:#c0392b;border:1px solid #c0392b;padding:4px 10px;border-radius:6px;cursor:pointer;font-size:0.75rem;font-weight:600;white-space:nowrap;">מחק סקירה</button>`;
     return `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border:1px solid ${bad ? "#e6a5a0" : "var(--border)"};border-radius:8px;margin-bottom:6px;background:var(--surface);">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border:1px solid ${fr === false ? "#e6a5a0" : "var(--border)"};border-radius:8px;margin-bottom:6px;background:var(--surface);">
         <div style="min-width:0;flex:1;">
           <a href="${link}" target="_blank" rel="noopener" style="font-weight:600;color:inherit;text-decoration:none;">${_catEsc(it.title || it.slug)}</a>
-          <div style="font-size:0.76rem;color:var(--text-muted);display:flex;gap:10px;flex-wrap:wrap;">
+          <div style="font-size:0.76rem;color:var(--text-muted);display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+            ${badge}${why}
             <a href="https://www.amazon.com/dp/${encodeURIComponent(it.asin)}" target="_blank" rel="noopener" dir="ltr" style="color:var(--brand-dark);">${_catEsc(it.asin)} ↗ אמזון</a><span>${tab}</span>
-            <span style="${bad ? "color:#c0392b;font-weight:600;" : ""}">${st}${it.unavailable_days != null ? ` (${it.unavailable_days} ימים)` : ""}</span>
-            <span>נבדק: ${checked}</span><span>👁 ${it.views || 0}</span>${flag}${removed}
+            <span>נבדק: ${checked}</span><span>👁 ${it.views || 0}</span>${flag}
           </div>
         </div>
-        <div style="display:flex;gap:6px;">${actions}</div>
+        <div style="display:flex;gap:6px;">${del}</div>
       </div>`;
   }).join("");
 }

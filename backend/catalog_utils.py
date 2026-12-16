@@ -161,7 +161,7 @@ def price_to_float(price: str | None) -> float | None:
 
 
 # ── Decision (results come from the local scanner, home IP) ─────────────────
-UNAVAILABLE = {"not_found", "no_ship", "paid", "error"}  # anything but free -> delete now
+UNAVAILABLE = {"not_found", "no_ship", "paid", "error"}  # anything but free -> 'לא FREE' (no auto delete)
 AVAILABLE = {"free"}
 BRAKE_RATIO = 0.30
 PRICE_CHANGE = 0.10
@@ -175,25 +175,19 @@ def is_out_of_stock(raw_text: str | None) -> bool:
 
 def decide(row: dict, status: str, price: float | None, now) -> dict:
     """Pure function: given a row's current state and this run's result, return the new
-    state plus an action: none / delete / restore.
+    state (streak / price / flag). Action is always "none".
 
-    Rule (user, 14/12/26): the catalog keeps only products with free shipping to Israel.
-      free                                      -> keep (restore if it was auto-removed)
-      anything else (paid / no_ship / out of
-      stock / not_found / error after retry)    -> delete immediately
+    Rule (user, 16/12/26): the check only records FREE / not-FREE for the admin.
+    Nothing is removed or restored automatically — deletion is manual ("מחק סקירה").
     """
     new = dict(row)
     action = "none"
-    in_catalog = row.get("removed_from_catalog_at") is None
     if status in UNAVAILABLE:
         new["unavailable_streak"] = row.get("unavailable_streak", 0) + 1
         new["first_unavailable_at"] = row.get("first_unavailable_at") or now
-        action = "delete"
     elif status in AVAILABLE:
         new["unavailable_streak"] = 0
         new["first_unavailable_at"] = None
-        if not in_catalog and row.get("removed_reason") == "auto":
-            action = "restore"
 
     if status in AVAILABLE or status in UNAVAILABLE:
         flag = "paid" if status == "paid" else None
