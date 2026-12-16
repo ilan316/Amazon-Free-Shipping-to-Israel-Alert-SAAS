@@ -17,7 +17,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import get_db
-from backend.models import Product, User, UserProduct, SystemSetting
+from backend.models import Product, User, UserProduct, SystemSetting, DeletedAsin
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -77,6 +77,18 @@ async def sync_products(
         raise HTTPException(status_code=422, detail=f"unknown kind {body.kind!r}")
     run_source = _KIND_TO_SOURCE[body.kind]
     now = datetime.now(timezone.utc)
+
+    # Admin deletions are permanent: never re-add a deleted ASIN from the scanner.
+    deleted_asins = set((await db.execute(select(DeletedAsin.asin))).scalars().all())
+    blocked = [p.asin for p in body.products if p.asin in deleted_asins]
+    if blocked:
+        body.products = [p for p in body.products if p.asin not in deleted_asins]
+        logger.info("sync-products(%s): skipped %d admin-deleted ASINs: %s",
+                    body.kind, len(blocked), blocked[:20])
+        if not body.products:
+            # Everything sent was admin-deleted — don't let an emptied list wipe the source.
+            return {"kind": body.kind, "synced": 0, "removed": 0, "kept_tracked": 0,
+                    "kept_checker_status": 0, "skipped_deleted": len(blocked)}
     incoming_asins = {p.asin for p in body.products}
 
     # The scanner's FREE comes from a catalog crawl up to 3 days old; for a tracked
@@ -179,7 +191,7 @@ async def sync_products(
     await db.commit()
 
     logger.info(f"sync-products[{body.kind}]: synced={synced}, removed={removed}, kept_tracked={kept}, kept_checker_status={kept_status}")
-    return {"kind": body.kind, "synced": synced, "removed": removed, "kept_tracked": kept, "kept_checker_status": kept_status}
+    return {"kind": body.kind, "synced": synced, "removed": removed, "kept_tracked": kept, "kept_checker_status": kept_status, "skipped_deleted": len(blocked)}
 
 
 @router.get("/product-stats", dependencies=[Depends(_require_secret)])

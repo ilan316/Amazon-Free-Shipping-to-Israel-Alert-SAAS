@@ -224,6 +224,15 @@ class BlogDismissedAsin(Base):
     dismissed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
 
 
+class DeletedAsin(Base):
+    """ASINs an admin deleted from the products list. Scanner syncs skip them forever."""
+    __tablename__ = "deleted_asins"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    asin: Mapped[str] = mapped_column(String(10), unique=True, nullable=False)
+    deleted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+
+
 class BlogDraft(Base):
     __tablename__ = "blog_drafts"
 

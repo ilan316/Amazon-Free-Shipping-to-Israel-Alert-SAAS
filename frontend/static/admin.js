@@ -1036,7 +1036,7 @@ function updateBulkDeleteBtn() {
 async function bulkDeleteProducts() {
   const checked = document.querySelectorAll(".product-checkbox:checked");
   if (!checked.length) return;
-  if (!confirm(`למחוק ${checked.length} מוצרים לצמיתות?`)) return;
+  if (!confirm(`למחוק ${checked.length} מוצרים לצמיתות?\nהם לא יחזרו גם מסריקות הסקאנר.`)) return;
   const ids = Array.from(checked).map(c => parseInt(c.value));
   const res = await apiFetch("/admin/products/bulk", {
     method: "DELETE",

@@ -16,6 +16,7 @@ from openpyxl.styles import PatternFill, Font, Alignment
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, delete, text, or_, and_
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from backend.database import get_db, AsyncSessionLocal
 
@@ -37,7 +38,7 @@ async def _all(stmt):
     async with AsyncSessionLocal() as s:
         return (await s.execute(stmt)).all()
 from sqlalchemy import cast, Date
-from backend.models import User, Product, UserProduct, NotificationLog, SystemSetting, EmailClick, EmailTemplate, EmailOpen, EmailSendLog, EmailSendRecipient, BlogPublishedAsin, BlogDismissedAsin, BlogDraft, BlogDraftJob, CategoryTranslation
+from backend.models import User, Product, UserProduct, NotificationLog, SystemSetting, EmailClick, EmailTemplate, EmailOpen, EmailSendLog, EmailSendRecipient, BlogPublishedAsin, BlogDismissedAsin, BlogDraft, DeletedAsin, BlogDraftJob, CategoryTranslation
 from backend.blog_utils import fetch_amazon_product, generate_with_claude, build_post_html, commit_to_github, publish_draft, add_to_prices_page, strip_noindex, build_price_card, insert_price_cards, commit_files_to_github, get_github_file, delete_github_file, remove_from_prices_page
 from backend.scheduler import queue_blog_social_post
 from backend.routes.internal import SCANNER_SOURCES
@@ -915,6 +916,22 @@ async def reset_product_errors(
     return {"asin": product.asin, "consecutive_errors": 0}
 
 
+async def _block_and_delete(db: AsyncSession, product_ids: list[int]) -> None:
+    """Admin delete is permanent: record the ASINs so scanner syncs never re-add them."""
+    asins = set((await db.execute(
+        select(Product.asin).where(Product.id.in_(product_ids))
+    )).scalars().all())
+    if asins:
+        await db.execute(
+            pg_insert(DeletedAsin)
+            .values([{"asin": a, "deleted_at": datetime.now(timezone.utc)} for a in asins])
+            .on_conflict_do_nothing(index_elements=["asin"])
+        )
+    await db.execute(delete(Product).where(Product.id.in_(product_ids)))
+    await db.commit()
+    logger.info("Admin deleted %d products permanently: %s", len(product_ids), sorted(asins))
+
+
 class BulkDeleteRequest(BaseModel):
     product_ids: list[int]
 
@@ -927,8 +944,7 @@ async def bulk_delete_products(
 ):
     if not body.product_ids:
         raise HTTPException(status_code=400, detail="לא נבחרו מוצרים")
-    await db.execute(delete(Product).where(Product.id.in_(body.product_ids)))
-    await db.commit()
+    await _block_and_delete(db, body.product_ids)
     return {"deleted": len(body.product_ids)}
 
 
@@ -942,8 +958,7 @@ async def delete_product(
     product = result.scalar_one_or_none()
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
-    await db.execute(delete(Product).where(Product.id == product_id))
-    await db.commit()
+    await _block_and_delete(db, [product_id])
     return {"deleted": product_id}
 
 
