@@ -44,6 +44,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 from backend.database import create_tables, fix_gmail_template, seed_default_templates, migrate_garmin_draft_from_dismissed
 from backend.routes import auth, products, settings, admin as admin_routes, tracking, pause as pause_route, webhooks as webhooks_route
 from backend.routes import internal as internal_routes
+from backend.routes.internal import SCANNER_SOURCES
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -438,7 +439,7 @@ async def public_free_products():
             .where(Product.last_status == "FREE")
             .where(
                 or_(
-                    Product.source.in_(("scanner", "scanner_models")),
+                    Product.source.in_(SCANNER_SOURCES),
                     Product.last_checked >= cutoff,
                 )
             )

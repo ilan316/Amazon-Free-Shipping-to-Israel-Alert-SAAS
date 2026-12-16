@@ -40,6 +40,7 @@ from sqlalchemy import cast, Date
 from backend.models import User, Product, UserProduct, NotificationLog, SystemSetting, EmailClick, EmailTemplate, EmailOpen, EmailSendLog, EmailSendRecipient, BlogPublishedAsin, BlogDismissedAsin, BlogDraft, BlogDraftJob, CategoryTranslation
 from backend.blog_utils import fetch_amazon_product, generate_with_claude, build_post_html, commit_to_github, publish_draft, add_to_prices_page, strip_noindex, build_price_card, insert_price_cards, commit_files_to_github, get_github_file, delete_github_file, remove_from_prices_page
 from backend.scheduler import queue_blog_social_post
+from backend.routes.internal import SCANNER_SOURCES
 from backend.checker import extract_free_shipping_threshold
 from backend.auth import get_current_admin, hash_password, verify_password, SECRET_KEY, ALGORITHM
 
@@ -2487,7 +2488,7 @@ async def get_blog_candidates(
         .where(Product.last_status == "FREE")
         .where(
             or_(
-                Product.source.in_(("scanner", "scanner_models")),
+                Product.source.in_(SCANNER_SOURCES),
                 Product.last_checked >= cutoff,
             )
         )
@@ -2523,8 +2524,8 @@ async def get_blog_candidates(
             "url": p.url or f"https://www.amazon.com/dp/{p.asin}",
             "has_draft": draft_info is not None,
             "slug": draft_info["slug"] if draft_info else None,
-            # categories = category scan, models = model check, user = tracked by a user
-            "origin": {"scanner": "categories", "scanner_models": "models"}.get(p.source, "user"),
+            # categories = category scan, models = model check, manual = ASIN/URL file, user = tracked by a user
+            "origin": {"scanner": "categories", "scanner_models": "models", "scanner_manual": "manual"}.get(p.source, "user"),
         })
 
     # Variant warning: flag candidates whose product line already has a post

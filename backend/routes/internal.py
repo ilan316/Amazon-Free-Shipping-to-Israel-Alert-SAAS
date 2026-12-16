@@ -49,13 +49,14 @@ class SyncProduct(BaseModel):
 
 # Scanner run kinds. Each kind owns its products: a sync replaces only the products
 # of its own kind, so a category scan never wipes model-check products and vice versa.
-SCANNER_SOURCES = ("scanner", "scanner_models")
-_KIND_TO_SOURCE = {"categories": "scanner", "models": "scanner_models"}
+# "manual" = products loaded from an ASIN/URL file in the scanner GUI.
+SCANNER_SOURCES = ("scanner", "scanner_models", "scanner_manual")
+_KIND_TO_SOURCE = {"categories": "scanner", "models": "scanner_models", "manual": "scanner_manual"}
 
 
 class SyncRequest(BaseModel):
     products: list[SyncProduct]
-    kind: str = "categories"   # "categories" | "models" — older scanner builds send nothing
+    kind: str = "categories"   # "categories" | "models" | "manual" — older scanner builds send nothing
 
 
 @router.post("/sync-products", dependencies=[Depends(_require_secret)])

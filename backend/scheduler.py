@@ -20,6 +20,7 @@ import os
 import re
 from datetime import datetime, timedelta, timezone
 from backend.models import SystemSetting
+from backend.routes.internal import SCANNER_SOURCES
 
 from sqlalchemy import select, func, or_, update, text, delete
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1389,7 +1390,7 @@ async def _pick_verified_free_product(db: AsyncSession, sent_recently, channel: 
     for _ in range(_POST_VERIFY_ATTEMPTS):
         query = select(Product).where(
             Product.last_status == "FREE",
-            Product.source.in_(("scanner", "scanner_models")),
+            Product.source.in_(SCANNER_SOURCES),
             Product.asin.not_in(sent_recently),
         )
         if tried:
