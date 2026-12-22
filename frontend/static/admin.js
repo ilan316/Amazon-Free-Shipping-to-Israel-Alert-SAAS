@@ -1971,8 +1971,8 @@ const BLOG_CATEGORY_LABELS = {
 
 let blogAllCandidates = [];
 let blogActiveCategory = null;
-let blogActiveOrigin = "categories";   // categories | models | user — run kinds stay separate
-const BLOG_ORIGIN_LABELS = { categories: "🗂️ סריקת קטגוריות", models: "🔎 בדיקת דגמים", manual: "📂 ידני", user: "👤 מעקב משתמשים" };
+let blogActiveOrigin = "categories";   // categories | manual | user — run kinds stay separate
+const BLOG_ORIGIN_LABELS = { categories: "🗂️ סריקת קטגוריות", manual: "📂 ידני", user: "👤 מעקב משתמשים" };
 
 function blogOriginFiltered() {
   return blogAllCandidates.filter(c => (c.origin || "user") === blogActiveOrigin);
