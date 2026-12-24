@@ -221,6 +221,10 @@ async def run_global_check_cycle():
                         error_message=f"Product blocked after {MAX_CONSECUTIVE_ERRORS} consecutive errors — no longer being checked.")))
                     product.consecutive_errors += 1
                     await db.commit()
+            elif product.consecutive_errors > 0:
+                # Last check failed: retry next cycle even in a rest phase, so the
+                # error clears (or reaches the block limit) instead of going stale.
+                to_check.append(product)
             elif (product.id not in actively_tracked and product.last_checked
                   and now - product.last_checked < timedelta(days=7)):
                 logger.debug(f"[{product.asin}] Skipping — auto-paused only, checked within 7 days")
