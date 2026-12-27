@@ -2129,7 +2129,7 @@ async def send_blog_post_to_instagram(
 FACEBOOK_PRODUCT_POST_TIMES = [(8, 30), (13, 0), (21, 0)]
 # Three posts a day, two on Monday and Thursday: slots listed here run only on the
 # given days; every other slot runs daily.
-FACEBOOK_PRODUCT_POST_DAYS = {(13, 0): "sun,tue,wed,fri,sat"}
+FACEBOOK_PRODUCT_POST_DAYS = {(21, 0): "sun,tue,wed,fri,sat"}
 
 # Same idea for the Telegram channel. Mostly aligned with the Facebook times on
 # purpose: the blog-social draw keeps its distance from the union of both lists,
