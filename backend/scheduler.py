@@ -2126,7 +2126,7 @@ async def send_blog_post_to_instagram(
 # draw below keeps its distance from these same times.
 # main.py's jobstore is persistent: a time removed here must also have its job id
 # added to _stale_job_ids there, or it keeps firing.
-FACEBOOK_PRODUCT_POST_TIMES = [(8, 0), (13, 0), (19, 0)]
+FACEBOOK_PRODUCT_POST_TIMES = [(8, 30), (13, 0), (21, 0)]
 # Three posts a day, two on Monday and Thursday: slots listed here run only on the
 # given days; every other slot runs daily.
 FACEBOOK_PRODUCT_POST_DAYS = {(13, 0): "sun,tue,wed,fri,sat"}

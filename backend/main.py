@@ -204,7 +204,10 @@ async def lifespan(app: FastAPI):
     daily_hour = int(os.environ.get("DAILY_SUMMARY_HOUR", "8"))
 
     # Clean up stale APScheduler job references before loading from DB
-    _stale_job_ids = ["no_click_automation", "telegram_product", "facebook_product_1030", "facebook_product_1600"]
+    _stale_job_ids = [
+        "no_click_automation", "telegram_product",
+        "facebook_product_0800", "facebook_product_1030", "facebook_product_1600", "facebook_product_1900",
+    ]
     if _db_url and _stale_job_ids:
         try:
             from sqlalchemy import create_engine, text as _sql_text
