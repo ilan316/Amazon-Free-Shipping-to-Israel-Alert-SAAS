@@ -1762,6 +1762,35 @@ async def run_send_facebook_product():
             logger.warning(f"=== Facebook product send failed: {product.asin} ===")
 
 
+async def run_facebook_blog_slot_fallback():
+    """At FACEBOOK_BLOG_POST_TIME (IL): send a product when no blog post has
+    today's Facebook slot. A blog post scheduled for, or sent, today wins."""
+    import pytz
+    from backend.models import BlogPublishedAsin, BlogSocialQueue
+
+    il_tz = pytz.timezone("Asia/Jerusalem")
+    today = datetime.now(il_tz).date()
+    day_start, day_end = (
+        il_tz.localize(datetime(d.year, d.month, d.day)).astimezone(timezone.utc)
+        for d in (today, today + timedelta(days=1))
+    )
+    facebook_at = func.coalesce(BlogSocialQueue.facebook_scheduled_at, BlogSocialQueue.scheduled_at)
+    async with AsyncSessionLocal() as db:
+        queued = (await db.execute(
+            select(func.count()).select_from(BlogSocialQueue)
+            .where(facebook_at >= day_start, facebook_at < day_end)
+        )).scalar_one()
+        sent = (await db.execute(
+            select(func.count()).select_from(BlogPublishedAsin)
+            .where(BlogPublishedAsin.facebook_sent_at >= day_start, BlogPublishedAsin.facebook_sent_at < day_end)
+        )).scalar_one()
+    if queued or sent:
+        logger.info("[facebook] today's blog slot is taken — no product fallback")
+        return
+    logger.info("[facebook] no blog post today — sending a product instead")
+    await run_send_facebook_product()
+
+
 _INSTAGRAM_RESEND_DAYS = 7
 
 
@@ -2131,6 +2160,7 @@ FACEBOOK_PRODUCT_POST_TIMES = [(8, 0), (21, 0)]
 # given days; every other slot runs daily.
 FACEBOOK_PRODUCT_POST_DAYS = {(21, 0): "sun,tue,wed,fri,sat"}
 # Blog posts (reviews/guides) go to Facebook one per day, at this IL time.
+# On a day without one, run_facebook_blog_slot_fallback sends a product instead.
 FACEBOOK_BLOG_POST_TIME = (13, 0)
 
 # Same idea for the Telegram channel. The blog-social draw keeps its distance from
