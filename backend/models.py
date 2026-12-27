@@ -289,7 +289,10 @@ class BlogSocialQueue(Base):
     israel_price: Mapped[float] = mapped_column(nullable=True)
     amazon_price: Mapped[float] = mapped_column(nullable=True)
     image_url: Mapped[str] = mapped_column(String(512), nullable=True)
+    # Telegram + Instagram time. Facebook has its own (one review a day at a fixed
+    # hour); NULL there means "same as scheduled_at".
     scheduled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    facebook_scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     manual: Mapped[bool] = mapped_column(Boolean, default=False)
     telegram_sent: Mapped[bool] = mapped_column(Boolean, default=False)
     facebook_sent: Mapped[bool] = mapped_column(Boolean, default=False)

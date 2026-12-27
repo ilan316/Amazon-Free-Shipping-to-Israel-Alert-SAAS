@@ -2555,7 +2555,9 @@ async function loadBlogSocialQueue() {
     return;
   }
   listEl.innerHTML = queue.map(q => {
-    const dt = q.scheduled_at ? new Date(q.scheduled_at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '';
+    const fmt = v => v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '';
+    // Facebook has its own time (one review a day at 13:00)
+    const nextAt = (q.telegram_sent && q.instagram_sent) ? q.facebook_scheduled_at : q.scheduled_at;
     const status = (q.telegram_sent && q.facebook_sent && q.instagram_sent)
       ? '<span style="color:var(--success);font-weight:600;">✅ שודר</span>'
       : `<span style="color:var(--text-muted);">${q.telegram_sent ? '📨 טלגרם ✓' : ''} ${q.facebook_sent ? '📘 פייסבוק ✓' : ''} ${q.instagram_sent ? '📷 אינסטגרם ✓' : ''}</span>`;
@@ -2566,8 +2568,8 @@ async function loadBlogSocialQueue() {
           <a href="https://www.amzfreeil.com/blog/${q.slug}.html" target="_blank" rel="noopener" style="font-weight:600;color:inherit;text-decoration:none;">${q.title || q.slug}</a>
           <div style="font-size:0.76rem;color:var(--text-muted);">${q.asin ? `<span dir="ltr">${q.asin}</span>` : (q.kind === 'guide' ? '📚 מדריך' : '')}</div>
         </div>
-        <div style="font-size:0.82rem;white-space:nowrap;">${manualMark}🕒 ${dt}</div>
-        <button onclick="showSocialScheduleDialog(${q.id},'${q.scheduled_at || ''}')" title="שנה זמן שידור"
+        <div style="font-size:0.82rem;white-space:nowrap;">${manualMark}🕒 טלגרם/אינסטגרם: ${fmt(q.scheduled_at)}<br>📘 פייסבוק: ${fmt(q.facebook_scheduled_at)}</div>
+        <button onclick="showSocialScheduleDialog(${q.id},'${nextAt || ''}')" title="שנה זמן שידור"
           style="background:none;border:none;cursor:pointer;font-size:0.95rem;padding:2px 4px;">✏️</button>
         <div style="font-size:0.8rem;white-space:nowrap;">${status}</div>
       </div>`;

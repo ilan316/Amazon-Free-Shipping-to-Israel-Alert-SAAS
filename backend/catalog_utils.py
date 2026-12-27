@@ -133,12 +133,8 @@ async def delete_review(asin: str, slug: str | None, db, remove_card: bool = Tru
     if not exists:
         db.add(BlogDismissedAsin(asin=asin))
     try:
-        await db.execute(delete(BlogSocialQueue).where(
-            BlogSocialQueue.asin == asin,
-            BlogSocialQueue.telegram_sent.is_(False),
-            BlogSocialQueue.facebook_sent.is_(False),
-            BlogSocialQueue.instagram_sent.is_(False),
-        ))
+        # Also rows already out on Telegram: Facebook may still be days away
+        await db.execute(delete(BlogSocialQueue).where(BlogSocialQueue.asin == asin))
     except Exception as e:
         logger.warning("delete_review social-queue cleanup error for %s: %s", asin, e)
     return {"slug": slug, "file_deleted": file_deleted, "card_removed": card_removed}

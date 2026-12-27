@@ -2744,16 +2744,12 @@ async def unpublish_blog_post(
     if not existing_dismiss.scalar_one_or_none():
         db.add(BlogDismissedAsin(asin=asin))
 
-    # Remove any pending (unsent) social queue entry
+    # Remove any pending social queue entry, including one already out on Telegram:
+    # Facebook may still be days away
     try:
         from backend.models import BlogSocialQueue
         await db.execute(
-            delete(BlogSocialQueue).where(
-                BlogSocialQueue.asin == asin,
-                BlogSocialQueue.telegram_sent.is_(False),
-                BlogSocialQueue.facebook_sent.is_(False),
-                BlogSocialQueue.instagram_sent.is_(False),
-            )
+            delete(BlogSocialQueue).where(BlogSocialQueue.asin == asin)
         )
     except Exception as e:
         logger.warning("unpublish social-queue cleanup error for %s: %s", asin, e)
@@ -2851,6 +2847,7 @@ async def get_blog_social_queue(
                 "slug": r.slug,
                 "title": r.title,
                 "scheduled_at": r.scheduled_at.isoformat() if r.scheduled_at else None,
+                "facebook_scheduled_at": (r.facebook_scheduled_at or r.scheduled_at).isoformat(),
                 "manual": bool(r.manual),
                 "telegram_sent": r.telegram_sent,
                 "facebook_sent": r.facebook_sent,
@@ -2892,10 +2889,15 @@ async def reschedule_blog_social_post(
         raise HTTPException(400, str(e))
 
     others = (await db.execute(
-        select(BlogSocialQueue.scheduled_at).where(BlogSocialQueue.id != row_id)
+        select(BlogSocialQueue.scheduled_at).where(
+            BlogSocialQueue.id != row_id,
+            # rows already out on Telegram/Instagram may still wait for Facebook
+            BlogSocialQueue.scheduled_at > datetime.now(timezone.utc),
+        )
     )).scalars().all()
 
     row.scheduled_at = scheduled_at
+    row.facebook_scheduled_at = scheduled_at
     row.manual = True
     await db.commit()
 

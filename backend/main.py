@@ -206,7 +206,7 @@ async def lifespan(app: FastAPI):
     # Clean up stale APScheduler job references before loading from DB
     _stale_job_ids = [
         "no_click_automation", "telegram_product",
-        "facebook_product_0800", "facebook_product_1030", "facebook_product_1600", "facebook_product_1900",
+        "facebook_product_0830", "facebook_product_1030", "facebook_product_1300", "facebook_product_1600", "facebook_product_1900",
     ]
     if _db_url and _stale_job_ids:
         try:
@@ -282,8 +282,8 @@ async def lifespan(app: FastAPI):
         _upsert_job(run_send_telegram_product, f"telegram_product_{_tg_hour:02d}{_tg_minute:02d}", dict(
             trigger="cron", hour=_tg_hour, minute=_tg_minute, timezone="Asia/Jerusalem", misfire_grace_time=1800
         ))
-    # Facebook product posts — times live in scheduler.FACEBOOK_PRODUCT_POST_TIMES,
-    # which the blog-social queue also reads to keep its distance from them.
+    # Facebook product posts — times live in scheduler.FACEBOOK_PRODUCT_POST_TIMES.
+    # 13:00 is left to the daily review post, sent by the blog_social_queue job.
     for _fb_hour, _fb_minute in FACEBOOK_PRODUCT_POST_TIMES:
         _upsert_job(run_send_facebook_product, f"facebook_product_{_fb_hour:02d}{_fb_minute:02d}", dict(
             trigger="cron", hour=_fb_hour, minute=_fb_minute,

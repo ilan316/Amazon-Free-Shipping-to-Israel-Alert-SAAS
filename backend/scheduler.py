@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from backend.models import SystemSetting
 from backend.routes.internal import SCANNER_SOURCES
 
-from sqlalchemy import select, func, or_, update, text, delete
+from sqlalchemy import select, func, or_, and_, update, text, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -2122,21 +2122,23 @@ async def send_blog_post_to_instagram(
 
 
 # Fixed IL times of the scanner "product post" Facebook cron jobs. Single source
-# of truth — main.py registers the cron jobs from this list, and the blog-social
-# draw below keeps its distance from these same times.
+# of truth — main.py registers the cron jobs from this list. The 13:00 slot belongs
+# to the daily review post (FACEBOOK_BLOG_POST_TIME).
 # main.py's jobstore is persistent: a time removed here must also have its job id
 # added to _stale_job_ids there, or it keeps firing.
-FACEBOOK_PRODUCT_POST_TIMES = [(8, 30), (13, 0), (21, 0)]
-# Three posts a day, two on Monday and Thursday: slots listed here run only on the
+FACEBOOK_PRODUCT_POST_TIMES = [(8, 0), (21, 0)]
+# No evening post on Monday and Thursday: slots listed here run only on the
 # given days; every other slot runs daily.
 FACEBOOK_PRODUCT_POST_DAYS = {(21, 0): "sun,tue,wed,fri,sat"}
+# Blog posts (reviews/guides) go to Facebook one per day, at this IL time.
+FACEBOOK_BLOG_POST_TIME = (13, 0)
 
-# Same idea for the Telegram channel. Mostly aligned with the Facebook times on
-# purpose: the blog-social draw keeps its distance from the union of both lists,
-# and spreading these out evenly would leave the window with almost no free slots.
+# Same idea for the Telegram channel. The blog-social draw keeps its distance from
+# the union of the Telegram and Instagram lists, so spreading these out evenly would
+# leave the window with almost no free slots.
 TELEGRAM_PRODUCT_POST_TIMES = [(7, 0), (8, 0), (10, 30), (13, 0), (14, 30), (16, 0), (19, 0), (20, 30)]
 
-# Independent of Facebook, which was cut to three posts a day on its own. All of
+# Independent of Facebook, which has its own, sparser schedule. All of
 # these are Telegram times too, so they cost the blog-social draw no free slots.
 INSTAGRAM_PRODUCT_POST_TIMES = [(8, 0), (10, 30), (13, 0), (16, 0), (19, 0)]
 
@@ -2186,13 +2188,13 @@ def _blog_social_window_bounds(day_offset: int = 0) -> tuple[datetime, datetime]
 
 
 def _all_product_post_times() -> list[tuple[int, int]]:
-    """The union of the Facebook and Telegram fixed product-post times (IL).
+    """The union of the Telegram and Instagram fixed product-post times (IL).
 
-    Both channels are announced from the same blog-social queue row, so a blog
-    slot has to keep its distance from either channel's product posts. Times
-    shared by both lists are deduped so they only count once.
+    Both channels are announced at the queue row's scheduled_at, so a blog slot
+    has to keep its distance from either channel's product posts. Facebook is not
+    included: its blog posts have a fixed time of their own.
     """
-    return sorted(set(FACEBOOK_PRODUCT_POST_TIMES) | set(TELEGRAM_PRODUCT_POST_TIMES) | set(INSTAGRAM_PRODUCT_POST_TIMES))
+    return sorted(set(TELEGRAM_PRODUCT_POST_TIMES) | set(INSTAGRAM_PRODUCT_POST_TIMES))
 
 
 def _product_post_times_utc(window_start: datetime, window_end: datetime) -> list[datetime]:
@@ -2318,21 +2320,40 @@ def _random_blog_social_time(
     return None
 
 
+def next_facebook_blog_slot(taken_utc: list[datetime], now: datetime | None = None) -> datetime:
+    """The next FACEBOOK_BLOG_POST_TIME (IL), as UTC, on a day with no Facebook
+    blog post yet. `taken_utc` are the times of queued and already sent ones."""
+    import pytz
+
+    il_tz = pytz.timezone("Asia/Jerusalem")
+    now_il = (now or datetime.now(timezone.utc)).astimezone(il_tz)
+    taken = {t.astimezone(il_tz).date() for t in taken_utc}
+    day = now_il.date()
+    while True:
+        slot = il_tz.localize(datetime(day.year, day.month, day.day, *FACEBOOK_BLOG_POST_TIME))
+        if slot > now_il and day not in taken:
+            return slot.astimezone(timezone.utc)
+        day += timedelta(days=1)
+
+
 async def queue_blog_social_post(
     asin: str | None, slug: str, title: str, image_url: str | None,
     amazon_price: float | None = None, israel_price: float | None = None,
     manual_at: datetime | None = None, kind: str = "review",
 ) -> tuple[datetime, list[str]]:
-    """Queue a blog post's Telegram/Facebook announcement for a random time
+    """Queue a blog post's social announcements.
+
+    Facebook gets the next free day at FACEBOOK_BLOG_POST_TIME, one post a day.
+    Telegram and Instagram get a random time
     (within the 06:00-22:00 IL active window, spaced 60-120 min apart from other
     queued blog posts and 45 min from the fixed product-post times) instead of
     sending immediately. At most _BLOG_SOCIAL_MAX_PER_DAY blog posts go out per
     day; when today's window is full or capped the post rolls to the next day.
 
-    An admin-supplied `manual_at` (UTC) overrides the draw entirely; the returned
+    An admin-supplied `manual_at` (UTC) overrides both, on all channels; the returned
     warnings then describe how it deviates from the usual window/gap rules.
     """
-    from backend.models import BlogSocialQueue
+    from backend.models import BlogPublishedAsin, BlogSocialQueue
 
     windows = [_blog_social_window_bounds(d) for d in range(_BLOG_SOCIAL_MAX_LOOKAHEAD_DAYS)]
     horizon_start = windows[0][0].astimezone(timezone.utc)
@@ -2349,7 +2370,7 @@ async def queue_blog_social_post(
         )).scalars().all()
 
         if manual_at is not None:
-            scheduled_at = manual_at
+            scheduled_at = facebook_at = manual_at
             warnings = blog_social_time_warnings(manual_at, list(existing))
         else:
             scheduled_at = None
@@ -2381,17 +2402,28 @@ async def queue_blog_social_post(
                     f"[blog_social_queue] no free slot in {_BLOG_SOCIAL_MAX_LOOKAHEAD_DAYS} days for {slug}"
                 )
 
+            fb_queued = (await db.execute(
+                select(func.coalesce(BlogSocialQueue.facebook_scheduled_at, BlogSocialQueue.scheduled_at))
+            )).scalars().all()
+            fb_sent = (await db.execute(
+                select(BlogPublishedAsin.facebook_sent_at).where(
+                    BlogPublishedAsin.facebook_sent_at >= datetime.now(timezone.utc) - timedelta(days=1)
+                )
+            )).scalars().all()
+            facebook_at = next_facebook_blog_slot([*fb_queued, *fb_sent])
+
         db.add(BlogSocialQueue(
             asin=asin, kind=kind, slug=slug, title=title, image_url=image_url,
             amazon_price=amazon_price, israel_price=israel_price,
-            scheduled_at=scheduled_at, manual=manual_at is not None,
+            scheduled_at=scheduled_at, facebook_scheduled_at=facebook_at,
+            manual=manual_at is not None,
         ))
         await db.commit()
     if manual_at is not None:
         note = " (manual)"
     else:
         note = f" (rolled +{day_offset}d, today's window full)" if day_offset else ""
-    logger.info(f"[blog_social_queue] queued {slug} for {scheduled_at.isoformat()}{note}")
+    logger.info(f"[blog_social_queue] queued {slug} for {scheduled_at.isoformat()}{note}, facebook {facebook_at.isoformat()}")
     return scheduled_at, warnings
 
 
@@ -2423,14 +2455,19 @@ async def run_send_blog_social_queue():
             logger.warning(f"[blog_social_queue] could not stamp published row for {asin}: {e}")
 
     now = datetime.now(timezone.utc)
+    facebook_at = func.coalesce(BlogSocialQueue.facebook_scheduled_at, BlogSocialQueue.scheduled_at)
     async with AsyncSessionLocal() as db:
         result = await db.execute(
             select(BlogSocialQueue).where(
-                BlogSocialQueue.scheduled_at <= now,
                 or_(
-                    BlogSocialQueue.telegram_sent.is_(False),
-                    BlogSocialQueue.facebook_sent.is_(False),
-                    BlogSocialQueue.instagram_sent.is_(False),
+                    and_(
+                        BlogSocialQueue.scheduled_at <= now,
+                        or_(
+                            BlogSocialQueue.telegram_sent.is_(False),
+                            BlogSocialQueue.instagram_sent.is_(False),
+                        ),
+                    ),
+                    and_(facebook_at <= now, BlogSocialQueue.facebook_sent.is_(False)),
                 ),
             )
         )
@@ -2440,7 +2477,9 @@ async def run_send_blog_social_queue():
 
         logger.info(f"=== Blog social queue: {len(due)} due ===")
         for row in due:
-            if not row.telegram_sent:
+            main_due = row.scheduled_at <= now
+            facebook_due = (row.facebook_scheduled_at or row.scheduled_at) <= now
+            if main_due and not row.telegram_sent:
                 try:
                     row.telegram_sent = await send_blog_post_to_telegram(
                         row.title, row.slug, row.image_url, row.amazon_price, row.israel_price,
@@ -2450,7 +2489,7 @@ async def run_send_blog_social_queue():
                         await _stamp_published(db, row.asin, telegram=True)
                 except Exception as e:
                     logger.warning(f"[blog_social_queue] telegram send error for {row.slug}: {e}")
-            if not row.facebook_sent:
+            if facebook_due and not row.facebook_sent:
                 try:
                     row.facebook_sent = await send_blog_post_to_facebook(
                         row.title, row.slug, row.image_url, row.amazon_price, row.israel_price,
@@ -2460,7 +2499,7 @@ async def run_send_blog_social_queue():
                         await _stamp_published(db, row.asin, facebook=True)
                 except Exception as e:
                     logger.warning(f"[blog_social_queue] facebook send error for {row.slug}: {e}")
-            if not row.instagram_sent:
+            if main_due and not row.instagram_sent:
                 if not row.image_url:
                     # IG requires media. Without an image this row can never succeed —
                     # mark it done explicitly so it does not linger in the queue forever.
