@@ -1283,6 +1283,59 @@ def _product_hook(product: Product) -> str:
         return ""
 
 
+# The Facebook post carries no product name and no bullets, so this one line has to
+# say what the product IS. _product_hook may only tease, hence a separate prompt.
+_FACEBOOK_BENEFIT_CACHE: dict[str, str] = {}
+
+_FACEBOOK_BENEFIT_SYSTEM = (
+    "אתה קופירייטר ישראלי שכותב שורת תועלת אחת לפוסט מוצר בפייסבוק. "
+    "השורה היא התיאור היחיד בפוסט, ולכן מי שקורא רק אותה חייב להבין מה המוצר ומה הוא נותן.\n\n"
+    "כללים נוקשים:\n"
+    "- שורה אחת בלבד, עד 14 מילים, עברית טבעית ופשוטה\n"
+    "- חובה לציין את סוג המוצר, ואת המותג אם הוא מופיע בשם, ותועלת מעשית אחת\n"
+    "- אמוג'י אחד בלבד בסוף השורה\n"
+    "- התבסס אך ורק על השם והתיאור שקיבלת. אל תמציא תכונות או נתונים\n"
+    "- אסור לחלוטין: מחירים, הנחות, חיסכון, השוואה למחיר בארץ, משלוח, דחיפות, "
+    "דירוגים, 'הכי נמכר', 'הכי טוב'\n"
+    "- אסור לטעון שהמוצר מקל על כאב, מטפל, מרפא או מונע בעיה רפואית, גם אם זה כתוב "
+    "בשם או בתיאור. במקום זה תאר נוחות, חומר או שימוש\n"
+    "- בלי מרכאות, בלי הקדמות, בלי הסבר — רק השורה\n"
+)
+
+
+def _facebook_benefit_line(product: Product) -> str:
+    """One line naming the product and its main benefit. Falls back to the
+    product name on any failure, so the post always says what is being sold."""
+    asin = product.asin
+    if asin in _FACEBOOK_BENEFIT_CACHE:
+        return _FACEBOOK_BENEFIT_CACHE[asin]
+
+    fallback = product.name_he or product.name or asin
+    client = _get_anthropic_client()
+    if not client:
+        return fallback
+    try:
+        msg = client.messages.create(
+            model="claude-sonnet-5",
+            max_tokens=300,
+            thinking={"type": "disabled"},
+            system=_FACEBOOK_BENEFIT_SYSTEM,
+            messages=[{"role": "user", "content": (
+                f"מוצר: {fallback}\nשם מקורי: {product.name or ''}\n"
+                f"תיאור:\n{(product.description or '')[:1500]}"
+            )}],
+        )
+        text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text").strip()
+        line = text.splitlines()[0].strip().strip('"').strip("'") if text else ""
+        if not line or len(line) > 130 or not any('א' <= c <= 'ת' for c in line):
+            return fallback
+        _FACEBOOK_BENEFIT_CACHE[asin] = line
+        return line
+    except Exception as e:
+        logger.warning(f"[facebook] benefit line failed for {asin}: {e}")
+        return fallback
+
+
 def _telegram_caption(product: Product) -> str:
     # תג ייעודי לטלגרם — מפריד את המכירות מהערוצים האחרים בדוחות Associates.
     # אם לא מוגדר, נופל חזרה לתג הגלובלי.
@@ -1379,7 +1432,9 @@ async def _send_telegram_product_message(product: Product) -> bool:
 _POST_VERIFY_ATTEMPTS = 3
 
 
-async def _pick_verified_free_product(db: AsyncSession, sent_recently, channel: str) -> Product | None:
+async def _pick_verified_free_product(
+    db: AsyncSession, sent_recently, channel: str, require_price: bool = False
+) -> Product | None:
     """Draw a random eligible scanner product and re-check it live before posting.
 
     `last_status` is only as fresh as the last scanner run — and scanner products
@@ -1388,6 +1443,8 @@ async def _pick_verified_free_product(db: AsyncSession, sent_recently, channel: 
     verify first: on a non-FREE result save the new status (which also drops the
     product out of the eligible pool) and draw another. On ERROR/UNKNOWN there is
     no answer, only the absence of one — skip the candidate rather than post blind.
+    With require_price, a product without a price is never returned — checked in
+    the draw and again after the live check, which may have cleared the price.
     Returns None when no candidate verified; the caller skips the slot.
     """
     tried: set[str] = set()
@@ -1397,6 +1454,8 @@ async def _pick_verified_free_product(db: AsyncSession, sent_recently, channel: 
             Product.source.in_(SCANNER_SOURCES),
             Product.asin.not_in(sent_recently),
         )
+        if require_price:
+            query = query.where(func.coalesce(Product.last_price, "") != "")
         if tried:
             query = query.where(Product.asin.not_in(tried))
         product = (
@@ -1435,6 +1494,9 @@ async def _pick_verified_free_product(db: AsyncSession, sent_recently, channel: 
             pass
 
         if check_result.status == ShippingStatus.FREE:
+            if require_price and not _format_price(product.last_price):
+                logger.info(f"[{channel}] {asin} has no price — trying another")
+                continue
             return product
         logger.info(f"[{channel}] {asin} no longer FREE ({check_result.status.value}) — trying another")
 
@@ -1499,8 +1561,29 @@ async def run_send_telegram_product():
 _FACEBOOK_RESEND_DAYS = 7
 
 
-def _facebook_caption(product: Product, channel: str = "facebook") -> str:
-    url = f"https://app.amzfreeil.com/go/{product.asin}"
+def _facebook_caption(product: Product) -> str:
+    """Short on purpose: one benefit line, price, link. The $49 condition and the
+    date share the price line — the free-shipping claim is misleading without them."""
+    category = product.amazon_category or ""
+    cat_emoji, cat_he = next(
+        (v for k, v in _CATEGORY_MAP.items() if k.lower() in category.lower()),
+        ("📦", category or "כללי"),
+    )
+    today = datetime.now().strftime("%d/%m")
+    return "\n".join([
+        f"{_RTL}✈️ משלוח חינם לישראל | {cat_emoji} {cat_he}",
+        "",
+        f"{_RTL}{_facebook_benefit_line(product)}",
+        "",
+        f"{_RTL}💰 {_format_price(product.last_price)} (נכון ל-{today}) | משלוח חינם בהזמנה מעל $49",
+        "",
+        f"{_RTL}👉 לרכישה באמזון: https://app.amzfreeil.com/go/{product.asin}",
+        "",
+        f"{_RTL}📱 יש עוד הרבה מוצרים שלא מגיעים לפה — כולם בטלגרם → t.me/amzfreeil",
+    ])
+
+
+def _instagram_caption(product: Product) -> str:
     name_he = product.name_he or product.name or product.asin
     price = _format_price(product.last_price)
     category = product.amazon_category or ""
@@ -1517,24 +1600,17 @@ def _facebook_caption(product: Product, channel: str = "facebook") -> str:
     if hook:
         header_lines += [f"{_RTL}{hook}", ""]
     header_lines += [f"{_RTL}{name_he}", ""]
-    # Instagram never renders a URL in a feed caption as a tappable link, so the
-    # Facebook CTA is dead text there. Point at the bio link (the only clickable
-    # one) and at the live free-products page instead — the picker verifies the
-    # product against Amazon right before posting, so the claim holds at post time.
-    if channel == "instagram":
-        cta_lines = [
-            f"{_RTL}✅ המוצר מופיע ברשימת המוצרים עם משלוח חינם — נכון ל-{today}",
-            f"{_RTL}🔗 לרכישה ולעוד עשרות מוצרים: בביו ☝️ → \"מוצרים במשלוח חינם\"",
-            f"{_RTL}www.amzfreeil.com/free-products.html",
-            "",
-            f"{_RTL}📱 כל המוצרים גם בטלגרם → t.me/amzfreeil",
-        ]
-    else:
-        cta_lines = [
-            f"{_RTL}👉 לרכישה באמזון: {url}",
-            "",
-            f"{_RTL}📱 יש עוד הרבה מוצרים שלא מגיעים לפה — כולם בטלגרם → t.me/amzfreeil",
-        ]
+    # Instagram never renders a URL in a feed caption as a tappable link, so point
+    # at the bio link (the only clickable one) and at the live free-products page
+    # instead — the picker verifies the product against Amazon right before
+    # posting, so the claim holds at post time.
+    cta_lines = [
+        f"{_RTL}✅ המוצר מופיע ברשימת המוצרים עם משלוח חינם — נכון ל-{today}",
+        f"{_RTL}🔗 לרכישה ולעוד עשרות מוצרים: בביו ☝️ → \"מוצרים במשלוח חינם\"",
+        f"{_RTL}www.amzfreeil.com/free-products.html",
+        "",
+        f"{_RTL}📱 כל המוצרים גם בטלגרם → t.me/amzfreeil",
+    ]
 
     footer_lines = [
         f"{_RTL}--",
@@ -1666,7 +1742,7 @@ async def run_send_facebook_product():
             .where(FacebookSent.sent_at > resend_cutoff)
             .scalar_subquery()
         )
-        product = await _pick_verified_free_product(db, sent_recently, "facebook")
+        product = await _pick_verified_free_product(db, sent_recently, "facebook", require_price=True)
 
         if not product:
             logger.info("=== Facebook product send: no eligible products ===")
@@ -1710,7 +1786,7 @@ async def _send_instagram_product_message(product: Product) -> bool:
         logger.warning("[instagram] could not obtain page access token — skipping")
         return False
 
-    caption = await asyncio.to_thread(_facebook_caption, product, "instagram")
+    caption = await asyncio.to_thread(_instagram_caption, product)
     app_base_url = os.environ.get("APP_BASE_URL", "https://app.amzfreeil.com").rstrip("/")
     ig_image_url = f"{app_base_url}/ig-image/{product.asin}.jpg"
     try:
@@ -2048,16 +2124,21 @@ async def send_blog_post_to_instagram(
 # Fixed IL times of the scanner "product post" Facebook cron jobs. Single source
 # of truth — main.py registers the cron jobs from this list, and the blog-social
 # draw below keeps its distance from these same times.
-FACEBOOK_PRODUCT_POST_TIMES = [(8, 0), (10, 30), (13, 0), (16, 0), (19, 0)]
+# main.py's jobstore is persistent: a time removed here must also have its job id
+# added to _stale_job_ids there, or it keeps firing.
+FACEBOOK_PRODUCT_POST_TIMES = [(8, 0), (13, 0), (19, 0)]
+# Three posts a day, two on Monday and Thursday: slots listed here run only on the
+# given days; every other slot runs daily.
+FACEBOOK_PRODUCT_POST_DAYS = {(13, 0): "sun,tue,wed,fri,sat"}
 
 # Same idea for the Telegram channel. Mostly aligned with the Facebook times on
 # purpose: the blog-social draw keeps its distance from the union of both lists,
 # and spreading these out evenly would leave the window with almost no free slots.
 TELEGRAM_PRODUCT_POST_TIMES = [(7, 0), (8, 0), (10, 30), (13, 0), (14, 30), (16, 0), (19, 0), (20, 30)]
 
-# Instagram mirrors the Facebook times exactly — same cadence decision as
-# keeping shared hours between channels, no new cadence to design.
-INSTAGRAM_PRODUCT_POST_TIMES = list(FACEBOOK_PRODUCT_POST_TIMES)
+# Independent of Facebook, which was cut to three posts a day on its own. All of
+# these are Telegram times too, so they cost the blog-social draw no free slots.
+INSTAGRAM_PRODUCT_POST_TIMES = [(8, 0), (10, 30), (13, 0), (16, 0), (19, 0)]
 
 _BLOG_SOCIAL_WINDOW_START_HOUR = 6
 _BLOG_SOCIAL_WINDOW_END_HOUR = 22

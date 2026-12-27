@@ -204,7 +204,7 @@ async def lifespan(app: FastAPI):
     daily_hour = int(os.environ.get("DAILY_SUMMARY_HOUR", "8"))
 
     # Clean up stale APScheduler job references before loading from DB
-    _stale_job_ids = ["no_click_automation", "telegram_product"]
+    _stale_job_ids = ["no_click_automation", "telegram_product", "facebook_product_1030", "facebook_product_1600"]
     if _db_url and _stale_job_ids:
         try:
             from sqlalchemy import create_engine, text as _sql_text
@@ -221,7 +221,7 @@ async def lifespan(app: FastAPI):
 
     scheduler.start()
 
-    from backend.scheduler import run_inactivity_check, run_automation_emails, check_decodo_quota, run_telegram_report, run_hebrew_backfill, run_send_telegram_product, run_send_facebook_product, run_send_instagram_product, run_cleanup_orphans, run_purge_unverified, run_winback_emails, cleanup_old_screenshots, run_send_blog_social_queue, FACEBOOK_PRODUCT_POST_TIMES, TELEGRAM_PRODUCT_POST_TIMES, INSTAGRAM_PRODUCT_POST_TIMES
+    from backend.scheduler import run_inactivity_check, run_automation_emails, check_decodo_quota, run_telegram_report, run_hebrew_backfill, run_send_telegram_product, run_send_facebook_product, run_send_instagram_product, run_cleanup_orphans, run_purge_unverified, run_winback_emails, cleanup_old_screenshots, run_send_blog_social_queue, FACEBOOK_PRODUCT_POST_TIMES, FACEBOOK_PRODUCT_POST_DAYS, TELEGRAM_PRODUCT_POST_TIMES, INSTAGRAM_PRODUCT_POST_TIMES
 
     telegram_hour = int(os.environ.get("TELEGRAM_REPORT_HOUR", "8"))
     telegram_minute = int(os.environ.get("TELEGRAM_REPORT_MINUTE", "0"))
@@ -283,9 +283,10 @@ async def lifespan(app: FastAPI):
     # which the blog-social queue also reads to keep its distance from them.
     for _fb_hour, _fb_minute in FACEBOOK_PRODUCT_POST_TIMES:
         _upsert_job(run_send_facebook_product, f"facebook_product_{_fb_hour:02d}{_fb_minute:02d}", dict(
-            trigger="cron", hour=_fb_hour, minute=_fb_minute, timezone="Asia/Jerusalem", misfire_grace_time=1800
+            trigger="cron", hour=_fb_hour, minute=_fb_minute,
+            day_of_week=FACEBOOK_PRODUCT_POST_DAYS.get((_fb_hour, _fb_minute), "*"), timezone="Asia/Jerusalem", misfire_grace_time=1800
         ))
-    # Instagram product posts — same fixed times as Facebook (scheduler.INSTAGRAM_PRODUCT_POST_TIMES).
+    # Instagram product posts — fixed times of its own (scheduler.INSTAGRAM_PRODUCT_POST_TIMES).
     for _ig_hour, _ig_minute in INSTAGRAM_PRODUCT_POST_TIMES:
         _upsert_job(run_send_instagram_product, f"instagram_product_{_ig_hour:02d}{_ig_minute:02d}", dict(
             trigger="cron", hour=_ig_hour, minute=_ig_minute, timezone="Asia/Jerusalem", misfire_grace_time=1800
