@@ -28,6 +28,7 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from backend.database import AsyncSessionLocal
 from backend.models import Product, User, UserProduct, NotificationLog, EmailTemplate, EmailSendLog, EmailSendRecipient, EmailClick, PriceHistory
+from backend.meta_graph import GRAPH_API_BASE
 from backend.checker import browser_manager, ShippingStatus, CheckResult, save_buybox_snapshot
 from backend.notifier import send_daily_summary, _send_via_resend, _wrap_responsive, _open_pixel
 
@@ -1638,7 +1639,7 @@ async def _get_facebook_page_token(user_token: str, page_id: str) -> str | None:
     try:
         async with httpx.AsyncClient(timeout=15) as client:
             resp = await client.get(
-                "https://graph.facebook.com/v19.0/me/accounts",
+                f"{GRAPH_API_BASE}/me/accounts",
                 params={"access_token": user_token},
             )
         data = resp.json()
@@ -1688,7 +1689,7 @@ async def _send_facebook_product_message(product: Product) -> bool:
                 photo_ids = []
                 for img_url in image_urls:
                     upload_resp = await client.post(
-                        f"https://graph.facebook.com/v19.0/{page_id}/photos",
+                        f"{GRAPH_API_BASE}/{page_id}/photos",
                         data={"url": img_url, "published": "false", "access_token": page_token},
                     )
                     if upload_resp.status_code == 200:
@@ -1700,17 +1701,17 @@ async def _send_facebook_product_message(product: Product) -> bool:
                     return False
                 attached = [{"media_fbid": pid} for pid in photo_ids]
                 resp = await client.post(
-                    f"https://graph.facebook.com/v19.0/{page_id}/feed",
+                    f"{GRAPH_API_BASE}/{page_id}/feed",
                     json={"message": caption, "attached_media": attached, "access_token": page_token},
                 )
             elif image_urls:
                 resp = await client.post(
-                    f"https://graph.facebook.com/v19.0/{page_id}/photos",
+                    f"{GRAPH_API_BASE}/{page_id}/photos",
                     data={"url": image_urls[0], "caption": caption, "access_token": page_token},
                 )
             else:
                 resp = await client.post(
-                    f"https://graph.facebook.com/v19.0/{page_id}/feed",
+                    f"{GRAPH_API_BASE}/{page_id}/feed",
                     data={"message": caption, "access_token": page_token},
                 )
         if resp.status_code == 200:
@@ -1821,7 +1822,7 @@ async def _send_instagram_product_message(product: Product) -> bool:
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             create_resp = await client.post(
-                f"https://graph.facebook.com/v19.0/{ig_user_id}/media",
+                f"{GRAPH_API_BASE}/{ig_user_id}/media",
                 data={"image_url": ig_image_url, "caption": caption, "access_token": page_token},
             )
             if create_resp.status_code != 200:
@@ -1836,7 +1837,7 @@ async def _send_instagram_product_message(product: Product) -> bool:
             # publishing before status_code=FINISHED fails with "Media ID is not available".
             for _ in range(5):
                 status_resp = await client.get(
-                    f"https://graph.facebook.com/v19.0/{creation_id}",
+                    f"{GRAPH_API_BASE}/{creation_id}",
                     params={"fields": "status_code", "access_token": page_token},
                 )
                 status = status_resp.json().get("status_code") if status_resp.status_code == 200 else None
@@ -1848,7 +1849,7 @@ async def _send_instagram_product_message(product: Product) -> bool:
                 await asyncio.sleep(2)
 
             publish_resp = await client.post(
-                f"https://graph.facebook.com/v19.0/{ig_user_id}/media_publish",
+                f"{GRAPH_API_BASE}/{ig_user_id}/media_publish",
                 data={"creation_id": creation_id, "access_token": page_token},
             )
         if publish_resp.status_code == 200:
@@ -2060,12 +2061,12 @@ async def send_blog_post_to_facebook(
         async with httpx.AsyncClient(timeout=30) as client:
             if image_url:
                 resp = await client.post(
-                    f"https://graph.facebook.com/v19.0/{page_id}/photos",
+                    f"{GRAPH_API_BASE}/{page_id}/photos",
                     data={"url": image_url, "caption": caption, "access_token": page_token},
                 )
             else:
                 resp = await client.post(
-                    f"https://graph.facebook.com/v19.0/{page_id}/feed",
+                    f"{GRAPH_API_BASE}/{page_id}/feed",
                     data={"message": caption, "access_token": page_token},
                 )
         if resp.status_code == 200:
@@ -2111,7 +2112,7 @@ async def send_blog_post_to_instagram(
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             create_resp = await client.post(
-                f"https://graph.facebook.com/v19.0/{ig_user_id}/media",
+                f"{GRAPH_API_BASE}/{ig_user_id}/media",
                 data={"image_url": ig_image_url, "caption": caption, "access_token": page_token},
             )
             if create_resp.status_code != 200:
@@ -2126,7 +2127,7 @@ async def send_blog_post_to_instagram(
             # status_code=FINISHED fails with "Media ID is not available".
             for _ in range(5):
                 status_resp = await client.get(
-                    f"https://graph.facebook.com/v19.0/{creation_id}",
+                    f"{GRAPH_API_BASE}/{creation_id}",
                     params={"fields": "status_code", "access_token": page_token},
                 )
                 status = status_resp.json().get("status_code") if status_resp.status_code == 200 else None
@@ -2138,7 +2139,7 @@ async def send_blog_post_to_instagram(
                 await asyncio.sleep(2)
 
             publish_resp = await client.post(
-                f"https://graph.facebook.com/v19.0/{ig_user_id}/media_publish",
+                f"{GRAPH_API_BASE}/{ig_user_id}/media_publish",
                 data={"creation_id": creation_id, "access_token": page_token},
             )
         if publish_resp.status_code == 200:

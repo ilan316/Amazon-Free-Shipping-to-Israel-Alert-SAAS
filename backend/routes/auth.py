@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone
@@ -11,10 +12,13 @@ from sqlalchemy import select, func
 from backend.main import limiter
 
 from backend.database import get_db
+from backend.meta_graph import GRAPH_API_BASE
 from backend.models import User
 from backend.auth import hash_password, verify_password, create_access_token, SECRET_KEY, ALGORITHM
 from backend.schemas import RegisterRequest, LoginRequest, TokenResponse, MessageResponse
 from backend.vacation import resume_if_auto
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -39,14 +43,17 @@ def _send_meta_capi_lead(email: str, client_ip: str, user_agent: str):
     }
     import httpx
     try:
-        httpx.post(
-            f"https://graph.facebook.com/v19.0/{pixel_id}/events",
+        resp = httpx.post(
+            f"{GRAPH_API_BASE}/{pixel_id}/events",
             params={"access_token": capi_token},
             json=payload,
             timeout=5,
         )
-    except Exception:
-        pass
+        if resp.status_code != 200:
+            logger.warning(f"[meta-capi] Lead event failed: {resp.status_code} {resp.text[:300]}")
+    except Exception as e:
+        # Type only: the request URL carries the access token
+        logger.warning(f"[meta-capi] Lead event error: {type(e).__name__}")
 
 
 def _make_verify_token(user_id: int) -> str:

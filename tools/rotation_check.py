@@ -61,7 +61,7 @@ def railway():
 
 def meta(key):
     tok = v[key]
-    s, b = req("https://graph.facebook.com/v19.0/debug_token?" +
+    s, b = req("https://graph.facebook.com/v25.0/debug_token?" +
                urllib.parse.urlencode({"input_token": tok, "access_token": tok}))
     d = json.loads(b).get("data", {}) if s == 200 else {}
     report(key, bool(d.get("is_valid")), f"{s} valid={d.get('is_valid')}")
