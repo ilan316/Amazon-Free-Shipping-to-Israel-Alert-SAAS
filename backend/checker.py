@@ -58,6 +58,11 @@ BROWSER_PROFILE_DIR = os.environ.get("BROWSER_PROFILE_DIR", "/app/browser_profil
 # Close Chromium after this many idle seconds (it holds hundreds of MB while open).
 # 0 = legacy behaviour: launch at startup and keep it open for the server lifetime.
 BROWSER_IDLE_TIMEOUT = int(os.environ.get("BROWSER_IDLE_TIMEOUT", "300"))
+# Playwright for the "suspect price" case only (NO_SHIP with an empty/USD price).
+# Off by default: 156 such launches on 22-29/12/2026 returned pw_ok=0, and every launch
+# leaves hundreds of MB billed on Railway. These products still get the curl_cffi retry.
+# ERROR/UNKNOWN always fall back to Playwright. Set to 1 to restore.
+PLAYWRIGHT_PRICE_FALLBACK = os.environ.get("PLAYWRIGHT_PRICE_FALLBACK", "0") == "1"
 
 # Residential proxy for Playwright browser (SOCKS5 format with sticky session)
 # Format: socks5h://user-SESSION-country-us:pass@gate.decodo.com:7000
@@ -1601,16 +1606,18 @@ class BrowserManager:
                 ) or suspect_price_with_cookies:
                     fallback_reason = result.error_message or result.raw_text or result.status.value
                     trigger = "suspect_price_needs_js" if suspect_price_with_cookies else fallback_reason[:100]
+                    use_browser = PLAYWRIGHT_PRICE_FALLBACK or not suspect_price_with_cookies
                     logger.warning(
-                        f"[{asin}] httpx→Playwright fallback | status={result.status.value} "
+                        f"[{asin}] httpx→Playwright fallback{'' if use_browser else ' skipped'} | status={result.status.value} "
                         f"price={result.last_price!r} cookies={has_cookies} reason={trigger!r}"
                     )
-                    async with lock:
-                        pw_fallback += 1
-                    result = await self.check(asin, url)
-                    if result.status == ShippingStatus.NOT_FOUND:
-                        return idx, result
-                    if result.status == ShippingStatus.ERROR:
+                    if use_browser:
+                        async with lock:
+                            pw_fallback += 1
+                        result = await self.check(asin, url)
+                        if result.status == ShippingStatus.NOT_FOUND:
+                            return idx, result
+                    if not use_browser or result.status == ShippingStatus.ERROR:
                         # Final retry: wait and try curl_cffi once more
                         await asyncio.sleep(random.uniform(8, 12))
                         logger.info(f"[{asin}] Final retry via curl_cffi...")
