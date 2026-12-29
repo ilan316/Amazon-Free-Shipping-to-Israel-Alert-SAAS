@@ -2156,9 +2156,9 @@ async def send_blog_post_to_instagram(
 # main.py's jobstore is persistent: a time removed here must also have its job id
 # added to _stale_job_ids there, or it keeps firing.
 FACEBOOK_PRODUCT_POST_TIMES = [(8, 0), (21, 0)]
-# No evening post on Monday and Thursday: slots listed here run only on the
+# Evening post only on Sunday, Wednesday and Friday: slots listed here run only on the
 # given days; every other slot runs daily.
-FACEBOOK_PRODUCT_POST_DAYS = {(21, 0): "sun,tue,wed,fri,sat"}
+FACEBOOK_PRODUCT_POST_DAYS = {(21, 0): "sun,wed,fri"}
 # Blog posts (reviews/guides) go to Facebook one per day, at this IL time.
 # On a day without one, run_facebook_blog_slot_fallback sends a product instead.
 FACEBOOK_BLOG_POST_TIME = (13, 0)
