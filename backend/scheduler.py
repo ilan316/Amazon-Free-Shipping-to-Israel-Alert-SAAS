@@ -18,7 +18,7 @@ import httpx
 import logging
 import os
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from backend.models import SystemSetting
 from backend.routes.internal import SCANNER_SOURCES
 
@@ -1562,6 +1562,19 @@ async def run_send_telegram_product():
 _FACEBOOK_RESEND_DAYS = 7
 
 
+def _facebook_import_tax(product: Product) -> str:
+    """' + כ-₪72 מיסי יבוא' when Amazon quotes import charges on top of free
+    shipping, else ''. Shipping fees are left out, as on the dashboard: on a FREE
+    product they apply only below the order minimum the caption already states."""
+    if product.israel_cost_kind != "import_only":
+        return ""
+    try:
+        extra = round(float(re.sub(r"[^\d.]", "", product.israel_extra_cost or "")))
+    except ValueError:
+        return ""
+    return f" + כ-₪{extra} מיסי יבוא" if extra > 0 else ""
+
+
 def _facebook_caption(product: Product) -> str:
     """Short on purpose: one benefit line, price, link. The $49 condition and the
     date share the price line — the free-shipping claim is misleading without them."""
@@ -1576,7 +1589,7 @@ def _facebook_caption(product: Product) -> str:
         "",
         f"{_RTL}{_facebook_benefit_line(product)}",
         "",
-        f"{_RTL}💰 {_format_price(product.last_price)} (נכון ל-{today}) | משלוח חינם בהזמנה מעל $49",
+        f"{_RTL}💰 {_format_price(product.last_price)}{_facebook_import_tax(product)} (נכון ל-{today}) | משלוח חינם בהזמנה מעל $49",
         "",
         f"{_RTL}👉 לרכישה באמזון: https://app.amzfreeil.com/go/{product.asin}",
         "",
@@ -1954,15 +1967,16 @@ def _blog_telegram_caption(
 
 def _blog_facebook_caption(
     title: str, slug: str, amazon_price: float | None, israel_price: float | None,
-    kind: str = "review", channel: str = "facebook",
+    kind: str = "review", channel: str = "facebook", price_date: date | None = None,
 ) -> str:
+    """`price_date` is the day the price was recorded; without it, today is shown."""
     from backend.blog_utils import strip_tags
 
     guide = kind == "guide"
     url = f"https://www.amzfreeil.com/blog/{slug}.html"
     title = strip_tags(title)
     price = "" if guide else (_format_price(str(amazon_price)) if amazon_price else "")
-    today = datetime.now().strftime("%d/%m/%Y")
+    today = (price_date or datetime.now()).strftime("%d/%m/%Y")
 
     kicker = "📚 מדריך חדש בבלוג" if guide else "📝 סקירה חדשה בבלוג"
     header_lines = [
@@ -2045,7 +2059,7 @@ async def send_blog_post_to_telegram(
 async def send_blog_post_to_facebook(
     title: str, slug: str, image_url: str | None,
     amazon_price: float | None = None, israel_price: float | None = None,
-    kind: str = "review",
+    kind: str = "review", price_date: date | None = None,
 ) -> bool:
     """Announce a newly published blog post on the AmzFreeIL Facebook page."""
     if os.environ.get("FACEBOOK_BLOG_ENABLED", "true").lower() == "false":
@@ -2063,7 +2077,7 @@ async def send_blog_post_to_facebook(
         logger.warning("[facebook_blog] could not obtain page access token — skipping")
         return False
 
-    caption = _blog_facebook_caption(title, slug, amazon_price, israel_price, kind)
+    caption = _blog_facebook_caption(title, slug, amazon_price, israel_price, kind, price_date=price_date)
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             if image_url:
@@ -2378,6 +2392,7 @@ async def queue_blog_social_post(
     asin: str | None, slug: str, title: str, image_url: str | None,
     amazon_price: float | None = None, israel_price: float | None = None,
     manual_at: datetime | None = None, kind: str = "review",
+    price_date: date | None = None,
 ) -> tuple[datetime, list[str]]:
     """Queue a blog post's social announcements.
 
@@ -2452,7 +2467,7 @@ async def queue_blog_social_post(
 
         db.add(BlogSocialQueue(
             asin=asin, kind=kind, slug=slug, title=title, image_url=image_url,
-            amazon_price=amazon_price, israel_price=israel_price,
+            amazon_price=amazon_price, israel_price=israel_price, price_date=price_date,
             scheduled_at=scheduled_at, facebook_scheduled_at=facebook_at,
             manual=manual_at is not None,
         ))
@@ -2531,7 +2546,7 @@ async def run_send_blog_social_queue():
                 try:
                     row.facebook_sent = await send_blog_post_to_facebook(
                         row.title, row.slug, row.image_url, row.amazon_price, row.israel_price,
-                        row.kind or "review",
+                        row.kind or "review", price_date=row.price_date or row.created_at.date(),
                     )
                     if row.facebook_sent:
                         await _stamp_published(db, row.asin, facebook=True)

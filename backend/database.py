@@ -99,6 +99,11 @@ async def create_tables():
                 "ALTER TABLE blog_social_queue ADD COLUMN IF NOT EXISTS facebook_scheduled_at TIMESTAMP WITH TIME ZONE"
             )
         )
+        await conn.execute(
+            __import__("sqlalchemy").text(
+                "ALTER TABLE blog_social_queue ADD COLUMN IF NOT EXISTS price_date DATE"
+            )
+        )
         # Editorial guides ride the same queue but have no ASIN behind them
         await conn.execute(
             __import__("sqlalchemy").text(

@@ -723,6 +723,12 @@ def build_post_html(product: dict, content: dict, israel_price: float | None, am
 _NOINDEX_META = '<meta name="robots" content="noindex,nofollow" />'
 
 
+def post_price_date(html: str) -> date | None:
+    """Day the post was built, which is the day its prices were entered."""
+    m = re.search(r'article:modified_time" content="(\d{4}-\d{2}-\d{2})', html)
+    return date.fromisoformat(m.group(1)) if m else None
+
+
 def strip_noindex(html: str) -> str:
     return html.replace(_NOINDEX_META + "\n", "").replace(_NOINDEX_META, "")
 

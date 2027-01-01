@@ -1,5 +1,5 @@
-from datetime import datetime
-from sqlalchemy import String, Integer, Boolean, Text, DateTime, Float, ForeignKey, UniqueConstraint, Index
+from datetime import date, datetime
+from sqlalchemy import String, Date, Integer, Boolean, Text, DateTime, Float, ForeignKey, UniqueConstraint, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from backend.database import Base
 
@@ -288,6 +288,8 @@ class BlogSocialQueue(Base):
     title: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     israel_price: Mapped[float] = mapped_column(nullable=True)
     amazon_price: Mapped[float] = mapped_column(nullable=True)
+    # Day the review's prices were recorded; NULL = unknown, fall back to created_at
+    price_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     image_url: Mapped[str] = mapped_column(String(512), nullable=True)
     # Telegram + Instagram time. Facebook has its own (one review a day at a fixed
     # hour); NULL there means "same as scheduled_at".

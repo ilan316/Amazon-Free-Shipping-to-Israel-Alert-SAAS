@@ -39,7 +39,7 @@ async def _all(stmt):
         return (await s.execute(stmt)).all()
 from sqlalchemy import cast, Date
 from backend.models import User, Product, UserProduct, NotificationLog, SystemSetting, EmailClick, EmailTemplate, EmailOpen, EmailSendLog, EmailSendRecipient, BlogPublishedAsin, BlogDismissedAsin, BlogDraft, DeletedAsin, BlogDraftJob, CategoryTranslation
-from backend.blog_utils import fetch_amazon_product, generate_with_claude, build_post_html, commit_to_github, publish_draft, add_to_prices_page, strip_noindex, build_price_card, insert_price_cards, commit_files_to_github, get_github_file, delete_github_file, remove_from_prices_page
+from backend.blog_utils import fetch_amazon_product, generate_with_claude, build_post_html, commit_to_github, publish_draft, add_to_prices_page, strip_noindex, post_price_date, build_price_card, insert_price_cards, commit_files_to_github, get_github_file, delete_github_file, remove_from_prices_page
 from backend.scheduler import queue_blog_social_post
 from backend.routes.internal import SCANNER_SOURCES
 from backend.checker import extract_free_shipping_threshold
@@ -3330,6 +3330,7 @@ async def _publish_blog_drafts(items: list[PublishBlogDraftRequest], db: AsyncSe
                 scheduled_at, social_warnings = await queue_blog_social_post(
                     it.asin, slug, title, draft_row.image_url, draft_row.amazon_price,
                     draft_row.israel_price, manual_at=manual_at,
+                    price_date=post_price_date(files[f"blog/{slug}.html"]),
                 )
             except Exception as e:
                 logger.warning(f"blog-publish queue error for {it.asin}: {e}")
