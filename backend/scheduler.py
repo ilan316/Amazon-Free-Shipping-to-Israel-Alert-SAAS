@@ -1923,7 +1923,7 @@ async def run_send_instagram_product():
 
 def _blog_telegram_caption(
     title: str, slug: str, amazon_price: float | None, israel_price: float | None,
-    kind: str = "review",
+    kind: str = "review", price_date: date | None = None,
 ) -> str:
     """Caption for a blog announcement. `kind="guide"` drops every price-related
     line — an editorial guide has no product, no price and no $49 threshold."""
@@ -1933,7 +1933,7 @@ def _blog_telegram_caption(
     url = f"https://www.amzfreeil.com/blog/{slug}.html"
     name_he = _escape_md(strip_tags(title))
     price = "" if guide else (_format_price(str(amazon_price)) if amazon_price else "")
-    today = datetime.now().strftime("%d/%m/%Y")
+    today = (price_date or datetime.now()).strftime("%d/%m/%Y")
 
     kicker = "📚 מדריך חדש בבלוג" if guide else "📝 סקירה חדשה בבלוג"
     header_lines = [
@@ -2020,7 +2020,7 @@ def _blog_facebook_caption(
 async def send_blog_post_to_telegram(
     title: str, slug: str, image_url: str | None,
     amazon_price: float | None = None, israel_price: float | None = None,
-    kind: str = "review",
+    kind: str = "review", price_date: date | None = None,
 ) -> bool:
     """Announce a newly published blog post in the @amzfreeil Telegram channel."""
     if os.environ.get("TELEGRAM_BLOG_ENABLED", "true").lower() == "false":
@@ -2033,7 +2033,7 @@ async def send_blog_post_to_telegram(
         logger.warning("TELEGRAM_PRODUCT_BOT_TOKEN or TELEGRAM_PRODUCT_CHAT_ID not set — skipping blog send")
         return False
 
-    caption = _blog_telegram_caption(title, slug, amazon_price, israel_price, kind)
+    caption = _blog_telegram_caption(title, slug, amazon_price, israel_price, kind, price_date=price_date)
     try:
         async with httpx.AsyncClient(timeout=15) as client:
             if image_url:
@@ -2536,7 +2536,7 @@ async def run_send_blog_social_queue():
                 try:
                     row.telegram_sent = await send_blog_post_to_telegram(
                         row.title, row.slug, row.image_url, row.amazon_price, row.israel_price,
-                        row.kind or "review",
+                        row.kind or "review", price_date=row.price_date or row.created_at.date(),
                     )
                     if row.telegram_sent:
                         await _stamp_published(db, row.asin, telegram=True)
