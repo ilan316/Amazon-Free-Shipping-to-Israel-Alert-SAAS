@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from backend.models import SystemSetting
 from backend.routes.internal import SCANNER_SOURCES
 
-from sqlalchemy import select, func, or_, and_, update, text, delete
+from sqlalchemy import select, func, or_, and_, update, text, delete, union
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -1725,12 +1725,13 @@ async def _send_facebook_product_message(product: Product) -> bool:
 
 async def run_send_facebook_product():
     """Send one free product to the Facebook Page. Runs once per entry in
-    FACEBOOK_PRODUCT_POST_TIMES (IL). Skips ASINs sent in the last 7 days."""
+    FACEBOOK_PRODUCT_POST_TIMES (IL). Skips ASINs sent in the last 7 days, as a product or as a blog review,
+    and ASINs whose review is due on Facebook in the next 7 days."""
     if os.environ.get("FACEBOOK_PRODUCT_ENABLED", "true").lower() == "false":
         logger.info("[facebook] disabled via FACEBOOK_PRODUCT_ENABLED=false — skipping")
         return
 
-    from backend.models import FacebookSent
+    from backend.models import BlogPublishedAsin, BlogSocialQueue, FacebookSent
     from sqlalchemy.dialects.postgresql import insert as pg_insert
 
     logger.info("=== Facebook product send started ===")
@@ -1738,11 +1739,17 @@ async def run_send_facebook_product():
         now = datetime.now(timezone.utc)
         resend_cutoff = now - timedelta(days=_FACEBOOK_RESEND_DAYS)
 
-        sent_recently = (
-            select(FacebookSent.asin)
-            .where(FacebookSent.sent_at > resend_cutoff)
-            .scalar_subquery()
-        )
+        review_at = func.coalesce(BlogSocialQueue.facebook_scheduled_at, BlogSocialQueue.scheduled_at)
+        sent_recently = union(
+            select(FacebookSent.asin).where(FacebookSent.sent_at > resend_cutoff),
+            select(BlogPublishedAsin.asin).where(BlogPublishedAsin.facebook_sent_at > resend_cutoff),
+            # Guides have no ASIN, and a single NULL would make NOT IN match nothing.
+            select(BlogSocialQueue.asin).where(
+                BlogSocialQueue.asin.is_not(None),
+                BlogSocialQueue.facebook_sent.is_(False),
+                review_at < now + timedelta(days=_FACEBOOK_RESEND_DAYS),
+            ),
+        ).scalar_subquery()
         product = await _pick_verified_free_product(db, sent_recently, "facebook", require_price=True)
 
         if not product:
