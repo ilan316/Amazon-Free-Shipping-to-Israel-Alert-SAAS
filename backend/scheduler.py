@@ -2102,7 +2102,7 @@ async def send_blog_post_to_facebook(
 async def send_blog_post_to_instagram(
     queue_id: int, title: str, slug: str, image_url: str | None,
     amazon_price: float | None = None, israel_price: float | None = None,
-    kind: str = "review",
+    kind: str = "review", price_date: date | None = None,
 ) -> bool:
     """Announce a newly published blog post on Instagram (@amzfreeil), via the same
     two-step container/publish flow used for product posts. The image is served
@@ -2127,7 +2127,7 @@ async def send_blog_post_to_instagram(
         logger.warning("[instagram_blog] could not obtain page access token — skipping")
         return False
 
-    caption = _blog_facebook_caption(title, slug, amazon_price, israel_price, kind, channel="instagram")
+    caption = _blog_facebook_caption(title, slug, amazon_price, israel_price, kind, channel="instagram", price_date=price_date)
     app_base_url = os.environ.get("APP_BASE_URL", "https://app.amzfreeil.com").rstrip("/")
     ig_image_url = f"{app_base_url}/ig-image/blog/{queue_id}.jpg"
     try:
@@ -2563,6 +2563,7 @@ async def run_send_blog_social_queue():
                         row.instagram_sent = await send_blog_post_to_instagram(
                             row.id, row.title, row.slug, row.image_url,
                             row.amazon_price, row.israel_price, row.kind or "review",
+                            price_date=row.price_date or row.created_at.date(),
                         )
                         if row.instagram_sent:
                             await _stamp_published(db, row.asin, instagram=True)
